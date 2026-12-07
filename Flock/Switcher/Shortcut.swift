@@ -30,9 +30,9 @@ struct Shortcut: Codable, Equatable {
     /// Option-Tab: Cmd-Tab stays free for Vorssaint's switcher.
     static let defaultSwitcher = Shortcut(keyCode: tabKeyCode, modifiers: option, keyLabel: "Tab")
 
-    /// Control-Option-P perches the frontmost window. Option alone would
+    /// Control-Option-P parks the frontmost window. Option alone would
     /// steal a typed character (⌥P is π), and ⌃⌥ is free in most apps.
-    static let defaultPerch = Shortcut(keyCode: pKeyCode, modifiers: control | option, keyLabel: "P")
+    static let defaultPark = Shortcut(keyCode: pKeyCode, modifiers: control | option, keyLabel: "P")
 
     /// The modifiers that must stay held while the switcher is open.
     var holdMask: UInt64 { modifiers & Self.holdModifiers }
@@ -53,7 +53,7 @@ struct Shortcut: Codable, Equatable {
 
 extension Shortcut {
     private static let switcherKey = "switcherShortcut"
-    private static let perchKey = "parkShortcut"  // the name from when it parked windows
+    private static let parkKey = "parkShortcut"
 
     static func loadSwitcher(from defaults: UserDefaults = .standard) -> Shortcut {
         load(switcherKey, default: .defaultSwitcher, from: defaults)
@@ -65,12 +65,12 @@ extension Shortcut {
 
     /// The same rule as the switcher (at least one of ⌃⌥⌘), so a plain
     /// letter can never become a hotkey that eats typing.
-    static func loadPerch(from defaults: UserDefaults = .standard) -> Shortcut {
-        load(perchKey, default: .defaultPerch, from: defaults)
+    static func loadPark(from defaults: UserDefaults = .standard) -> Shortcut {
+        load(parkKey, default: .defaultPark, from: defaults)
     }
 
-    func saveAsPerch(to defaults: UserDefaults = .standard) {
-        save(Self.perchKey, to: defaults)
+    func saveAsPark(to defaults: UserDefaults = .standard) {
+        save(Self.parkKey, to: defaults)
     }
 
     private static func load(_ key: String, default fallback: Shortcut, from defaults: UserDefaults) -> Shortcut {

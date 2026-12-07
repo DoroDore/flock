@@ -38,7 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        services?.stop()
+        // Never leave windows stranded in a corner when Flock quits.
+        // Asked live: the cached state can lag a revoke by a moment.
+        services?.stop(restoringParked: AXIsProcessTrusted())
     }
 
     private func permissionChanged(trusted: Bool) {
@@ -50,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             // Permission revoked while running: AX calls and the event tap
             // stop working, so shut them down cleanly.
-            services?.stop()
+            services?.stop(restoringParked: false)
             services = nil
             Log.app.notice("Accessibility permission revoked; tracking stopped")
         }

@@ -1,18 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// Settings: the switcher and perch shortcuts.
+/// Settings: the switcher and park shortcuts.
 struct SettingsView: View {
     @State var shortcut: Shortcut
-    @State var perchShortcut: Shortcut
+    @State var parkShortcut: Shortcut
     let onChange: (Shortcut) -> Void
-    let onPerchChange: (Shortcut) -> Void
+    let onParkChange: (Shortcut) -> Void
     let onRecordingChange: (Bool) -> Void
 
-    /// The switcher is checked first, so an identical perch shortcut would never fire.
+    /// The switcher is checked first, so an identical park shortcut would never fire.
     private var clashes: Bool {
-        var logic = SwitcherKeyLogic(shortcut: shortcut, perchShortcut: perchShortcut)
-        return logic.handle(.keyDown(keyCode: perchShortcut.keyCode, flags: perchShortcut.holdMask)).action != .perch
+        var logic = SwitcherKeyLogic(shortcut: shortcut, parkShortcut: parkShortcut)
+        return logic.handle(.keyDown(keyCode: parkShortcut.keyCode, flags: parkShortcut.holdMask)).action != .park
     }
 
     var body: some View {
@@ -35,25 +35,24 @@ struct SettingsView: View {
             Divider().padding(.vertical, 4)
 
             HStack {
-                Text("Perch window")
+                Text("Park window")
                 Spacer()
-                ShortcutRecorder(shortcut: $perchShortcut, onRecordingChange: onRecordingChange)
+                ShortcutRecorder(shortcut: $parkShortcut, onRecordingChange: onRecordingChange)
                     .frame(width: 160, height: 24)
-                Button("Reset") { perchShortcut = .defaultPerch }
-                    .disabled(perchShortcut == .defaultPerch)
+                Button("Reset") { parkShortcut = .defaultPark }
+                    .disabled(parkShortcut == .defaultPark)
             }
             Text(clashes
-                 ? "This is the same as the switcher shortcut, so it won't perch anything. Pick another."
-                 : "Adds the window you're in (with its partner, if it's tiled) to the perch at the top right, or takes it off. The window stays where it is; click its crane to bring it forward.")
+                 ? "This is the same as the switcher shortcut, so it won't park anything. Pick another."
+                 : "Moves the window you're in (with its partner, if it's tiled) into the Dock, with a crane on the perch at the top right. Click the crane to bring it back.")
                 .font(.caption)
                 .foregroundStyle(clashes ? Color.red : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-
         }
         .padding(20)
         .frame(width: 460)
         .onChange(of: shortcut) { _, newValue in onChange(newValue) }
-        .onChange(of: perchShortcut) { _, newValue in onPerchChange(newValue) }
+        .onChange(of: parkShortcut) { _, newValue in onParkChange(newValue) }
     }
 }
 
@@ -71,14 +70,14 @@ final class SettingsWindowController {
         if window == nil {
             let view = SettingsView(
                 shortcut: hotkey.shortcut,
-                perchShortcut: hotkey.perchShortcut ?? .defaultPerch,
+                parkShortcut: hotkey.parkShortcut ?? .defaultPark,
                 onChange: { [weak self] shortcut in
                     self?.hotkey.shortcut = shortcut
                     shortcut.saveAsSwitcher()
                 },
-                onPerchChange: { [weak self] shortcut in
-                    self?.hotkey.perchShortcut = shortcut
-                    shortcut.saveAsPerch()
+                onParkChange: { [weak self] shortcut in
+                    self?.hotkey.parkShortcut = shortcut
+                    shortcut.saveAsPark()
                 },
                 onRecordingChange: { [weak self] recording in
                     self?.hotkey.isSuspended = recording

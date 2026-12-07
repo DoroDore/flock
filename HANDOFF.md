@@ -5,7 +5,7 @@ with me, then build Phase 1 only and stop.
 # Spec
 
 Flock is a window switcher where the units of switching are single windows and
-tiled window pairs. It also has a "perch": windows you want one click away show
+tiled window pairs. It also has a "perch": you park windows there and they show
 as small paper cranes near the top-right of the screen.
 
 ## Constraints
@@ -36,20 +36,16 @@ as small paper cranes near the top-right of the screen.
    come forward and focus lands on the selected one. AX coordinates have a
    top-left origin across all displays; NSScreen has a bottom-left origin.
    Convert carefully and handle multiple displays.
-3. The perch. A configurable shortcut (default ⌃⌥P) perches the frontmost
-   window, or the whole pair if the window is in one; pressing it on a
-   perched window takes it off. Perching never moves, hides or minimizes the
-   window: it's a shortcut, not a place to put windows away. Perched items
-   are small crane icons in a row near the top-right, just below the menu
-   bar, in a transparent always-on-top panel that lets clicks through except
-   on the cranes. Clicking a crane brings the window (or both halves of the
-   pair) forward, out of the Dock if it was minimized; the crane stays. Each
-   crane gets a subtle tint: Chrome cranes use the profile's color tag,
-   others use a color taken from the app icon. In the switcher, perched
-   windows are ordinary cards.
-4. Polish, done last. When a window is perched, a sheet of paper flies from
-   it to the branch and its crane folds in; clicking the crane sends paper
-   back out to the window as it comes forward. Core Animation, subtle,
+3. The perch. A configurable shortcut parks the frontmost window, or the whole
+   pair if the window is in one. Parked items are small crane icons in a row
+   near the top-right, just below the menu bar, in a transparent always-on-top
+   panel that lets clicks through except on the cranes. Clicking a crane puts
+   the window(s) back at their exact previous frame and re-forms the pair if
+   there was one. Each crane gets a subtle tint: Chrome cranes use the
+   profile's color tag, others use a color taken from the app icon. Parked
+   windows also show in the switcher as a dimmer row.
+4. Polish, done last. When a window parks, its crane appears with a short
+   folding animation; restoring plays it in reverse. Core Animation, subtle,
    under ~400ms.
 
 ## Phases
@@ -77,7 +73,7 @@ Flock/
   Identity/    ChromeProfileResolver.swift, TagStore.swift (names/colors, saved to disk)
   Switcher/    HotkeyTap.swift, SwitcherController.swift, SwitcherPanel.swift (SwiftUI cards)
   Activation/  WindowActivator.swift (raise or focus a window or pair)
-  Perch/       Percher.swift, PerchItem.swift (store), PerchPanel.swift, LegacyPerch.swift
+  Perch/       Parker.swift, PerchStore.swift, PerchPanel.swift, CraneView.swift
   Onboarding/  PermissionView.swift
   Settings/    SettingsView.swift, ShortcutRecorder.swift
   Debug/       DebugMenu.swift
@@ -116,23 +112,25 @@ Flock/
   a window from each profile and we'll choose based on what my Chrome exposes.
   Save tags per profile, because Chrome window IDs change on every restart.
 
-## Parking (tried, then dropped)
-The perch first *parked* windows: put them out of sight until their crane was
-clicked. macOS only offers three ways to do that to another app's window,
-and each fought the perch:
-- Minimize: the Dock animation can't be turned off, and windows came back
-  from the Dock instead of the crane.
+## Parking
+- Minimize: Dock animation that can't be disabled, takes Dock space, most robust.
 - Hide app: no animation, but it hides all of that app's windows.
-- Move to a screen corner (what AeroSpace does): instant, but a few pixels
-  stay visible, Mission Control still makes room for the window, and a crash
-  strands windows.
+- Move to a screen corner (what AeroSpace does): no animation and instant. A
+  few pixels stay visible, because macOS won't put a window fully off-screen,
+  and windows can only go below a display, not above. A crash would strand
+  windows.
 - Private SkyLight / Spaces APIs need SIP disabled. No.
-
-Decision (2026-12-07): the perch is a set of shortcuts instead. Perching
-leaves the window exactly where it is, and its crane brings it forward.
-Nothing is hidden, so Mission Control, the Dock and Cmd-Tab behave normally
-and quitting Flock has nothing to put back. On launch `LegacyPerch` puts back
-any windows a crashed parking build left behind (from the old `perch.json`).
+- Decision: corner by default. Fall back to hide or minimize for windows that
+  refuse to move or are full screen. Save parked frames to disk, add a
+  "Restore all" menu item, and restore automatically on launch and on quit.
+- Revised 2026-12-07: every parked window is minimized, without the Dock
+  animation (its app is hidden for a few hundredths of a second while it
+  minimizes), and comes back up out of the Dock. Corners are only the
+  fallback for a window that won't minimize. Corner-tucking and hiding
+  apps brought some windows back from the side and others from the Dock,
+  which felt inconsistent, and corner windows showed in Mission Control.
+  (A version where perching left windows in place, as shortcuts, was tried
+  and rolled back.)
 
 ## Risks
 - Focus rules since macOS 14 can stop a background app from bringing another

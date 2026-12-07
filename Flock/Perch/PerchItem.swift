@@ -2,25 +2,57 @@ import Combine
 import CoreGraphics
 import Foundation
 
-/// One perched window: enough to find it again and to label its crane.
-/// Perching never moves the window, so there's nothing to put back.
-struct PerchedWindow: Codable, Equatable {
+/// How a window was parked, which decides how it comes back.
+enum ParkMethod: String, Codable {
+    /// Moved into a screen corner (the default): restored by moving it back.
+    case corner
+    /// Minimized, for windows that wouldn't move: restored by unminimizing.
+    case minimize
+    /// Minimized with its app hidden for a moment, so the Dock's animation
+    /// doesn't play: for a window whose app still has other windows open
+    /// (hiding the app would hide those too). Keeps it out of Mission
+    /// Control. Restored by unminimizing, which brings it out of the Dock
+    /// to where it was.
+    case tucked
+}
+
+/// One parked window and everything needed to put it back.
+struct ParkedWindow: Codable, Equatable {
     let windowID: CGWindowID
     let pid: Int32
     let bundleID: String?
     let appName: String
     var title: String
+    /// Where it was before parking, in AX space.
+    let frame: CGRect
+    /// Can change after parking: a window that won't stay in its corner
+    /// (displays rearranged) gets minimized instead.
+    var method: ParkMethod
 }
 
-/// One crane on the perch: a single window, or a tiled pair perched together.
+/// A corner-parked window that went away while parked: its app quit, the
+/// Mac restarted, or Flock lost track of it. Apps that remember window
+/// frames would reopen it in the corner, 1pt showing, so when a window of
+/// the same app turns up there, it's moved back to `savedFrame`.
+struct ParkRescue: Codable, Equatable {
+    let bundleID: String
+    var title: String
+    /// Where it was before parking.
+    let savedFrame: CGRect
+    /// Its size while parked, to tell which of an app's windows it is.
+    let size: CGSize
+    let date: Date
+}
+
+/// One crane on the perch: a single window, or a tiled pair parked together.
 struct PerchItem: Codable, Equatable, Identifiable {
     let id: UUID
     /// One window, or two for a pair (left first, as they were tiled).
-    var windows: [PerchedWindow]
-    /// The window that gets focus when the crane brings the item forward.
+    var windows: [ParkedWindow]
+    /// The window that gets focus when the item comes back.
     var focusID: CGWindowID
 
-    init(id: UUID = UUID(), windows: [PerchedWindow], focusID: CGWindowID) {
+    init(id: UUID = UUID(), windows: [ParkedWindow], focusID: CGWindowID) {
         self.id = id
         self.windows = windows
         self.focusID = focusID
@@ -28,36 +60,48 @@ struct PerchItem: Codable, Equatable, Identifiable {
 
     var isPair: Bool { windows.count == 2 }
     var windowIDs: [CGWindowID] { windows.map(\.windowID) }
-    var focusWindow: PerchedWindow? { windows.first { $0.windowID == focusID } ?? windows.first }
+    var focusWindow: ParkedWindow? { windows.first { $0.windowID == focusID } ?? windows.first }
 
     func contains(_ windowID: CGWindowID) -> Bool { windowIDs.contains(windowID) }
 }
 
-/// The perched items, newest last. Saved to disk so the cranes survive
-/// Flock restarting; window IDs restart after a reboot, so a perch saved in
-/// an earlier boot is dropped.
+/// The parked items, newest last, saved to disk so a crash or quit never
+/// strands windows in a corner: on the next launch Flock puts them back.
 @MainActor
 final class PerchStore: ObservableObject {
     nonisolated static let defaultURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Flock/perch-v2.json")
+        .appendingPathComponent("Library/Application Support/Flock/perch.json")
 
     @Published private(set) var items: [PerchItem] = []
+    /// Not shown anywhere; see `ParkRescue`.
+    private(set) var rescues: [ParkRescue] = []
     private let fileURL: URL?
     private let bootTime: Int
+    /// Rescues older than this are dropped: the window isn't coming back.
+    static let rescueLifetime: TimeInterval = 7 * 24 * 3600
 
     private struct File: Codable {
         var bootTime: Int
         var items: [PerchItem]
+        var rescues: [ParkRescue]?
     }
 
-    init(fileURL: URL? = PerchStore.defaultURL, bootTime: Int = TagStore.currentBootTime()) {
+    /// - Parameter bootTime: window IDs restart after a reboot, so items
+    ///   saved in an earlier boot can't be matched to windows. Their
+    ///   corner-parked windows become rescues, in case their apps reopen them.
+    init(fileURL: URL? = PerchStore.defaultURL, bootTime: Int = TagStore.currentBootTime(),
+         now: Date = Date()) {
         self.fileURL = fileURL
         self.bootTime = bootTime
         guard let fileURL, let data = try? Data(contentsOf: fileURL),
               let file = try? JSONDecoder().decode(File.self, from: data) else { return }
+        rescues = (file.rescues ?? []).filter { now.timeIntervalSince($0.date) < Self.rescueLifetime }
         if file.bootTime == bootTime {
             items = file.items
         } else {
+            for item in file.items {
+                for parked in item.windows { addRescue(for: parked, parkedSize: parked.frame.size, now: now) }
+            }
             save()
         }
     }
@@ -68,11 +112,60 @@ final class PerchStore: ObservableObject {
         items.first { $0.contains(windowID) }
     }
 
-    func isPerched(_ windowID: CGWindowID) -> Bool { item(containing: windowID) != nil }
+    func isParked(_ windowID: CGWindowID) -> Bool { item(containing: windowID) != nil }
 
     func add(_ item: PerchItem) {
         items.append(item)
         save()
+    }
+
+    /// Replaces an item with the same ID (or adds it).
+    func replace(_ item: PerchItem) {
+        if let index = items.firstIndex(where: { $0.id == item.id }) {
+            items[index] = item
+        } else {
+            items.append(item)
+        }
+        save()
+    }
+
+    func updateMethod(_ method: ParkMethod, windowID: CGWindowID) {
+        for i in items.indices {
+            for j in items[i].windows.indices where items[i].windows[j].windowID == windowID {
+                items[i].windows[j].method = method
+            }
+        }
+        save()
+    }
+
+    // MARK: Rescues
+
+    /// Remembers a corner-parked window that's going away. Minimized ones
+    /// need nothing: they reopen minimized, which is visible in the Dock.
+    func addRescue(for parked: ParkedWindow, parkedSize: CGSize, now: Date = Date()) {
+        guard parked.method == .corner, let bundleID = parked.bundleID else { return }
+        rescues.append(ParkRescue(bundleID: bundleID, title: parked.title, savedFrame: parked.frame,
+                                  size: parkedSize, date: now))
+        save()
+    }
+
+    /// The rescue for a window of `bundleID` that just appeared in a corner:
+    /// the one with the same size, preferring the same title. Removes it.
+    func takeRescue(bundleID: String, size: CGSize, title: String) -> ParkRescue? {
+        let candidates = rescues.indices.filter {
+            rescues[$0].bundleID == bundleID
+                && abs(rescues[$0].size.width - size.width) <= 2
+                && abs(rescues[$0].size.height - size.height) <= 2
+        }
+        guard let index = candidates.first(where: { rescues[$0].title == title }) ?? candidates.first
+        else { return nil }
+        let rescue = rescues.remove(at: index)
+        save()
+        return rescue
+    }
+
+    func hasRescues(for bundleID: String) -> Bool {
+        rescues.contains { $0.bundleID == bundleID }
     }
 
     func remove(_ id: PerchItem.ID) {
@@ -80,8 +173,8 @@ final class PerchStore: ObservableObject {
         save()
     }
 
-    /// Forgets one window (it closed, or its app quit). A pair that loses a
-    /// window becomes a single; an empty item goes away.
+    /// Forgets one window (it closed, or you brought it back yourself). A
+    /// pair that loses a window becomes a single; an empty item goes away.
     func forget(windowID: CGWindowID) {
         guard let index = items.firstIndex(where: { $0.contains(windowID) }) else { return }
         items[index].windows.removeAll { $0.windowID == windowID }
@@ -93,7 +186,7 @@ final class PerchStore: ObservableObject {
         save()
     }
 
-    /// Keeps a perched window's title current, for the crane's label.
+    /// Keeps a parked window's title current, for the perch label.
     func updateTitle(_ title: String, windowID: CGWindowID) {
         for i in items.indices {
             for j in items[i].windows.indices where items[i].windows[j].windowID == windowID
@@ -115,7 +208,7 @@ final class PerchStore: ObservableObject {
                                                     withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(File(bootTime: bootTime, items: items))
+            try encoder.encode(File(bootTime: bootTime, items: items, rescues: rescues))
                 .write(to: fileURL, options: .atomic)
         } catch {
             NSLog("Flock: couldn't save the perch: \(error.localizedDescription)")

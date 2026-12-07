@@ -8,7 +8,7 @@ final class AppServices {
     let tags = TagStore()
     let identity: WindowIdentity
     let perch = PerchStore()
-    let percher: Percher
+    let parker: Parker
     let switcher: SwitcherController
     let perchPanel: PerchPanelController
     lazy var settings = SettingsWindowController(hotkey: switcher.hotkey)
@@ -16,11 +16,11 @@ final class AppServices {
 
     init() {
         identity = WindowIdentity(tags: tags)
-        percher = Percher(store: perch, tracker: tracker)
-        switcher = SwitcherController(tracker: tracker, identity: identity,
-                                      shortcut: .loadSwitcher(), perchShortcut: .loadPerch())
+        parker = Parker(store: perch, tracker: tracker)
+        switcher = SwitcherController(tracker: tracker, identity: identity, parker: parker,
+                                      shortcut: .loadSwitcher(), parkShortcut: .loadPark())
         let switcher = switcher
-        perchPanel = PerchPanelController(store: perch, percher: percher, tracker: tracker,
+        perchPanel = PerchPanelController(store: perch, parker: parker, tracker: tracker,
                                           makeMember: { switcher.member(for: $0) })
     }
 
@@ -30,34 +30,38 @@ final class AppServices {
         // system-wide element, this applies to every element in the process.
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
         pruneStaleWindowTags()
-        // Windows an older Flock parked and never put back (it crashed).
-        LegacyPerch.restoreLeftovers()
         tracker.onWindowRemoved = { [weak self] window in
             guard let self else { return }
-            self.percher.windowRemoved(window)
+            self.parker.windowRemoved(window)
             guard let bundleID = window.bundleID else { return }
             let scope = TagScope.window(bundleID: bundleID, windowID: window.id)
             if self.tags.tag(for: scope) != nil { self.tags.set(nil, for: scope) }
         }
-        tracker.onWindowTitleChanged = { [weak self] in self?.percher.windowTitleChanged($0) }
-        tracker.onWindowAdded = { [weak self] in self?.perchPanel.windowAdded($0) }
-        switcher.onPerch = { [weak self] in self?.percher.toggleFrontmost() }
+        tracker.onWindowAdded = { [weak self] in self?.parker.windowAdded($0) }
+        tracker.onWindowMoved = { [weak self] in self?.parker.windowMoved($0) }
+        tracker.onWindowMinimizedChanged = { [weak self] in self?.parker.windowMinimizedChanged($0) }
+        tracker.onWindowTitleChanged = { [weak self] in self?.parker.windowTitleChanged($0) }
+        tracker.onWindowFocused = { [weak self] in self?.parker.windowFocused($0) }
+        switcher.onPark = { [weak self] in self?.parker.parkFrontmost() }
 
         tracker.start()
-        percher.start()
+        parker.start()
         perchPanel.start()
         switcher.start()
     }
 
-    /// The perch never moves windows, so there's nothing to put back: it
-    /// stays saved for the next start.
-    func stop() {
+    /// - Parameter restoringParked: put every parked window back first. True
+    ///   on quit. False when Accessibility was revoked: then nothing can be
+    ///   moved, so the perch stays saved and is restored on the next start.
+    func stop(restoringParked: Bool) {
         // Close windows bound to these services (they'd point at a stopped
         // tap and tracker if permission comes back).
         settings.close()
         tagEditor.close()
         switcher.stop()
+        if restoringParked { parker.restoreAll() }
         perchPanel.stop()
+        parker.stop()
         tracker.stop()
     }
 

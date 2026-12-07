@@ -49,9 +49,11 @@ final class SwitcherPanel {
         // Lay out the grid by hand: as many columns as fit in 90% of the
         // screen width (at most 8), and as many rows as fit in 90% of its
         // height. More windows than that scroll.
+        let liveCount = model.items.filter { !$0.isPerched }.count
+        let perchedCount = model.items.count - liveCount
         let columns = SwitcherView.columnCount(items: model.items.count, maxWidth: visible.width * 0.9)
         let width = SwitcherView.length(cells: columns, cell: SwitcherView.cardWidth)
-        let contentHeight = SwitcherView.contentHeight(cards: model.items.count, columns: columns)
+        let contentHeight = SwitcherView.contentHeight(live: liveCount, perched: perchedCount, columns: columns)
         let maxHeight = floor(visible.height * 0.9)
         let height = min(contentHeight, maxHeight)
 
@@ -109,11 +111,25 @@ struct SwitcherView: View {
         padding * 2 + CGFloat(cells) * cell + CGFloat(max(0, cells - 1)) * spacing
     }
 
+    /// The perch section: its header, then rows of short tiles.
+    static let perchedHeight: CGFloat = 44
+    static let perchHeaderHeight: CGFloat = 22
+    static let perchHeaderTop: CGFloat = 8
+    static let perchHeaderBottom: CGFloat = 4
+
     /// Height of everything in the scroll view, padding included.
-    static func contentHeight(cards: Int, columns: Int) -> CGFloat {
-        let rows = Int(ceil(Double(cards) / Double(max(1, columns))))
-        guard rows > 0 else { return padding * 2 }
-        return padding * 2 + CGFloat(rows) * cardHeight + CGFloat(rows - 1) * spacing
+    static func contentHeight(live: Int, perched: Int, columns: Int) -> CGFloat {
+        func rows(_ n: Int) -> Int { Int(ceil(Double(n) / Double(max(1, columns)))) }
+        var height = padding * 2
+        if live > 0 {
+            height += CGFloat(rows(live)) * cardHeight + CGFloat(rows(live) - 1) * spacing
+        }
+        if perched > 0 {
+            // With no live cards, the header sits at the top padding.
+            height += (live > 0 ? perchHeaderTop : 0) + perchHeaderHeight + perchHeaderBottom
+            height += CGFloat(rows(perched)) * perchedHeight + CGFloat(rows(perched) - 1) * spacing
+        }
+        return height
     }
 
     private var isDark: Bool { colorScheme == .dark }
@@ -123,14 +139,36 @@ struct SwitcherView: View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                LazyVGrid(columns: grid, spacing: Self.spacing) {
-                    ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                        SwitcherCard(item: item,
-                                     isSelected: index == model.selectedIndex,
-                                     hoveredWindow: model.hoveredWindow,
-                                     onHover: hover,
-                                     onClick: { windowID in onClick(index, windowID) })
-                            .id(item.id)
+                let indexed = Array(model.items.enumerated())
+                let live = indexed.filter { !$0.element.isPerched }
+                let perched = indexed.filter { $0.element.isPerched }
+                VStack(spacing: 0) {
+                    if !live.isEmpty {
+                        LazyVGrid(columns: grid, spacing: Self.spacing) {
+                            ForEach(live, id: \.element.id) { index, item in
+                                SwitcherCard(item: item,
+                                             isSelected: index == model.selectedIndex,
+                                             hoveredWindow: model.hoveredWindow,
+                                             onHover: hover,
+                                             onClick: { windowID in onClick(index, windowID) })
+                                    .id(item.id)
+                            }
+                        }
+                    }
+                    if !perched.isEmpty {
+                        PerchHeader()
+                            .padding(.top, live.isEmpty ? 0 : Self.perchHeaderTop)
+                            .padding(.bottom, Self.perchHeaderBottom)
+                        LazyVGrid(columns: grid, spacing: Self.spacing) {
+                            ForEach(perched, id: \.element.id) { index, item in
+                                PerchedCard(item: item,
+                                            isSelected: index == model.selectedIndex,
+                                            isHovered: item.entry.windowIDs.contains { $0 == model.hoveredWindow },
+                                            onHover: hover,
+                                            onClick: { onClick(index, nil) })
+                                    .id(item.id)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, Self.padding)
@@ -473,6 +511,109 @@ struct SwitcherCard: View {
             .contentShape(Rectangle())
             .onHover { onHover(windowID, $0) }
             .onTapGesture(perform: action)
+    }
+}
+
+// MARK: - Perch section
+
+/// "Perched" with a hairline, above the parked windows.
+private struct PerchHeader: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "bird").font(.system(size: 10, weight: .semibold))
+            Text("Perched").font(.system(size: 11, weight: .semibold))
+            Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 0.5)
+        }
+        .foregroundStyle(Color.primary.opacity(0.6))
+        .padding(.leading, 6)
+        .frame(height: SwitcherView.perchHeaderHeight)
+    }
+}
+
+/// A parked window (or pair) in the switcher: a short tile with a small
+/// crane, a title and a subtitle. Choosing it brings it back.
+private struct PerchedCard: View {
+    let item: SwitcherItem
+    let isSelected: Bool
+    let isHovered: Bool
+    let onHover: (CGWindowID, Bool) -> Void
+    let onClick: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var focus: SwitcherItem.Member {
+        item.members.first { $0.window.id == item.entry.focusID } ?? item.members[0]
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        HStack(spacing: 8) {
+            cranes
+            VStack(alignment: .leading, spacing: 0) {
+                Text(item.isPair ? item.members.map(\.title).joined(separator: " + ") : focus.title)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(focus.isSpaceless ? .middle : .tail)
+                    .foregroundStyle(isSelected ? SwitcherCard.pillText : Color.primary.opacity(0.75))
+                    .modifier(Pill(isOn: isSelected))
+                    // Line the text, not the pill, up with the subtitle.
+                    .padding(.leading, -6)
+                Text(item.isPair ? "Tiled pair" : focus.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.primary.opacity(0.6))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(width: SwitcherView.cardWidth, height: SwitcherView.perchedHeight)
+        .background {
+            ZStack {
+                shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10)).opacity(isSelected ? 1 : 0)
+                shape.fill(Color.primary.opacity(0.05)).opacity(isHovered && !isSelected ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isHovered)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { onHover(item.entry.focusID, $0) }
+        .onTapGesture(perform: onClick)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Perched: \(item.members.map(\.title).joined(separator: " and "))")
+    }
+
+    /// One crane, or two overlapping for a pair.
+    @ViewBuilder
+    private var cranes: some View {
+        if item.isPair {
+            HStack(spacing: -8) {
+                ForEach(item.members, id: \.window.id) { PerchCrane(member: $0, size: 22) }
+            }
+            .frame(width: 36, height: 32)
+        } else {
+            PerchCrane(member: focus, size: 28).frame(width: 32, height: 32)
+        }
+    }
+}
+
+/// A small crane with its app badge, for perch tiles and the perch row.
+struct PerchCrane: View {
+    let member: SwitcherItem.Member
+    let size: CGFloat
+
+    var body: some View {
+        let badge = (size * 0.44).rounded()
+        let overhang = (badge * 0.2).rounded()
+        ZStack(alignment: .bottomTrailing) {
+            CraneView(tint: member.craneTint).frame(width: size, height: size)
+            Image(nsImage: member.icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: badge, height: badge)
+                .offset(x: overhang, y: overhang)
+        }
+        .frame(width: size, height: size)
     }
 }
 
