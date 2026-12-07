@@ -37,16 +37,34 @@
   <img src="docs/images/perch.png" width="628" alt="The perch: a paper branch under the menu bar with four cranes, each with its app's icon hanging below it: Chrome, Finder, Messages and Spotify.">
 </p>
 
-## Requirements
+## Download
 
-- macOS 14 Sonoma or later
-- A Mac with Apple silicon
-- Xcode 16 or later, to build it
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen), which generates the Xcode project
+Flock needs macOS 14 Sonoma or later on a Mac with Apple silicon.
 
-## Install
+1. Download **Flock-x.y.z.zip** from the
+   [latest release](https://github.com/DoroDore/flock/releases/latest), unzip
+   it, and move **Flock.app** to your Applications folder.
+2. Open Flock. It isn't notarized by Apple yet, so macOS stops it and says it
+   can't check it for malicious software. Close that message.
+3. Within the next hour, go to **System Settings › Privacy & Security**, scroll
+   down, and click **Open Anyway** next to the message about Flock. Click
+   **Open** in the dialog that follows and enter your password (or use Touch
+   ID).
+4. Flock asks for the Accessibility permission and walks you through turning
+   it on.
 
-There's no prebuilt download yet, so you build it yourself:
+**Updating:** quit Flock, replace Flock.app with the new one, and open it.
+macOS blocks each new download once, so do step 3 again. It also won't accept
+the old Accessibility entry for a new build, even though its switch still
+shows on: in **System Settings › Privacy & Security › Accessibility**, select
+Flock, click **−** to remove it, then open Flock and turn it on again when it
+asks.
+
+## Build from source
+
+You'll need Xcode 16 or later and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen), which generates the Xcode
+project.
 
 ```bash
 brew install xcodegen
@@ -67,8 +85,9 @@ says. To use another Xcode (a beta, say), set `DEVELOPER_DIR` to its
 
 Out of the box Flock is signed ad hoc, so you don't need an Apple developer
 account. The catch is that macOS ties the Accessibility permission to an
-ad-hoc build's exact binary: after you rebuild, switch Flock off and on again
-in System Settings (or remove it with − and add it back).
+ad-hoc build's exact binary: after you rebuild, remove Flock from System
+Settings › Privacy & Security › Accessibility with **−** (switching it off and
+on isn't enough), then turn it on again when Flock asks.
 
 To keep the permission across rebuilds, sign with your own Apple Development
 certificate (a free Apple ID works). Sign in with your Apple ID in **Xcode ›
@@ -189,6 +208,9 @@ shortcut handling, Chrome title parsing, tags and perch layout.
   was already open, so screenshots show only windows you open afterwards. Add
   `FLOCK_SCREENSHOT_KEEP_APPS=<bundle IDs, comma-separated>` to keep some
   apps' existing windows.
+- `scripts/release.sh` builds the download (`build/dist/Flock-<version>.zip`,
+  signed ad hoc and stripped). With `--publish` it also tags the version from
+  `project.yml` and creates the GitHub release.
 - `scripts/render-app-icon.swift` redraws the app icon from the same crane art
   the app uses.
 - [docs/DESIGN.md](docs/DESIGN.md) has the design notes: the architecture, and

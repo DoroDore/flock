@@ -3,8 +3,9 @@
 // By default Flock is signed ad hoc ("Sign to Run Locally"), so anyone can
 // build it without an Apple developer account. The catch: macOS ties the
 // Accessibility permission to an ad-hoc build's exact binary, so after every
-// rebuild you have to switch Flock off and on again in System Settings >
-// Privacy & Security > Accessibility.
+// rebuild you have to remove Flock with "-" in System Settings > Privacy &
+// Security > Accessibility and turn it on again (switching it off and on
+// isn't enough).
 //
 // To keep the permission across rebuilds, sign with your own Apple
 // Development certificate (a free Apple ID works): copy
