@@ -9,6 +9,11 @@ import Foundation
 /// diamond as it arcs up to the crane, fading out just as the crane folds
 /// up on the branch. Bringing a window back plays it from 1 to 0. Drive
 /// progress linearly; each part eases itself.
+///
+/// For the first `appear` of the way the sheet sits still on the window
+/// and only fades in, so it can cross-fade with the window: parking hides
+/// the window as the sheet appears; coming back puts the window under the
+/// sheet as it lands, then the sheet fades away.
 enum PaperFlightPath {
     struct Frame: Equatable {
         /// In screen points, top-left origin (AX space).
@@ -29,8 +34,11 @@ enum PaperFlightPath {
     static let endScale: CGFloat = 0.5
     static let endCenter = CGPoint(x: 0.52, y: 0.62)
 
-    static func frame(at progress: Double, from window: CGRect, to crane: CGRect) -> Frame {
-        let p = min(max(progress, 0), 1)
+    static func frame(at progress: Double, from window: CGRect, to crane: CGRect,
+                      appear: Double = 0.08) -> Frame {
+        let t = min(max(progress, 0), 1)
+        // Everything but the fade runs over the rest of the way.
+        let p = step(t, appear, 1)
         let move = easeInOut(p)
 
         // An arc: the sheet rises toward the branch's height first, then
@@ -53,7 +61,7 @@ enum PaperFlightPath {
             rotation: 45 * CGFloat(easeInOut(step(p, 0.3, 0.85))),
             fold: easeInOut(step(p, 0.05, 0.6)),
             paleness: 1 - easeInOut(step(p, 0.2, 0.9)),
-            opacity: easeOut(step(p, 0, 0.08)) * (1 - easeIn(step(p, 0.78, 1))),
+            opacity: easeOut(step(t, 0, appear)) * (1 - easeIn(step(t, 0.78, 1))),
             iconOpacity: 1 - easeInOut(step(p, 0.25, 0.55))
         )
     }

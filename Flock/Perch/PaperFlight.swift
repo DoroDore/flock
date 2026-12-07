@@ -21,6 +21,9 @@ final class PaperFlightController {
         /// True for parking (window to crane), false for coming back.
         let toPerch: Bool
         let duration: Double
+        /// How much of the flight the sheet spends fading in or out over the
+        /// window (`PaperFlightPath`).
+        var appear = 0.08
     }
 
     private let model = FlightModel()
@@ -117,7 +120,7 @@ private struct PaperSheet: View, Animatable {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let f = PaperFlightPath.frame(at: progress, from: flight.window, to: flight.crane)
+        let f = PaperFlightPath.frame(at: progress, from: flight.window, to: flight.crane, appear: flight.appear)
         let dark = colorScheme == .dark
         let base = CraneView.components(of: flight.tint, dark: dark)
         let tint = CraneArt.displayTint(r: base.r, g: base.g, b: base.b, darkBackground: dark)
