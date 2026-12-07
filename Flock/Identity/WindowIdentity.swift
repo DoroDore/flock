@@ -33,6 +33,9 @@ final class WindowIdentity {
     /// One store per Chrome channel (stable, Beta, Dev, Canary), created on use.
     private var chromeStores: [String: ChromeProfileStore] = [:]
 
+    /// Each app's icon colour, worked out once per app.
+    private var iconTints: [String: NSColor] = [:]
+
     init(tags: TagStore) {
         self.tags = tags
     }
@@ -86,6 +89,39 @@ final class WindowIdentity {
             profile: profile,
             profileName: profileName
         )
+    }
+}
+
+// MARK: - Icon colour
+
+extension WindowIdentity {
+    /// The colour a window's crane is tinted with when it has no tag or
+    /// Chrome profile colour: the most prominent colour in its app's icon.
+    func iconTint(for window: TrackedWindow, icon: NSImage) -> NSColor {
+        let key = window.bundleID ?? "pid:\(window.pid)"
+        if let cached = iconTints[key] { return cached }
+        let color = Self.dominantColor(of: icon) ?? .systemGray
+        iconTints[key] = color
+        return color
+    }
+
+    /// Draws the icon into a 32x32 bitmap and picks its colour.
+    static func dominantColor(of icon: NSImage) -> NSColor? {
+        let side = 32
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                bytesPerRow: side * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            var rect = CGRect(x: 0, y: 0, width: side, height: side)
+            guard let image = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: rect)
+            return true
+        }
+        guard drawn, let rgb = IconTint.dominantColor(rgba: bytes, width: side, height: side) else { return nil }
+        return NSColor(rgb: rgb)
     }
 }
 

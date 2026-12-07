@@ -199,3 +199,79 @@ final class WindowTitleTests: XCTestCase {
         XCTAssertGreaterThan(spread.count, 1)
     }
 }
+
+final class IconTintTests: XCTestCase {
+    /// An image made of runs of solid pixels: (count, r, g, b, a).
+    private func image(_ runs: [(Int, UInt8, UInt8, UInt8, UInt8)]) -> (bytes: [UInt8], width: Int) {
+        var bytes: [UInt8] = []
+        for (count, r, g, b, a) in runs {
+            for _ in 0..<count { bytes += [r, g, b, a] }
+        }
+        return (bytes, bytes.count / 4)
+    }
+
+    private func tint(_ runs: [(Int, UInt8, UInt8, UInt8, UInt8)]) -> UInt32? {
+        let img = image(runs)
+        return IconTint.dominantColor(rgba: img.bytes, width: img.width, height: 1)
+    }
+
+    func testSolidColor() {
+        XCTAssertEqual(tint([(100, 0x25, 0xD3, 0x66, 255)]), 0x25D366)
+    }
+
+    func testSmallBrightLogoBeatsLargeDarkBackground() {
+        // Spotify: mostly black, with a green logo on 20% of the pixels.
+        XCTAssertEqual(tint([(80, 0x10, 0x10, 0x10, 255), (20, 0x1E, 0xD7, 0x60, 255)]), 0x1ED760)
+    }
+
+    func testWhiteBackgroundIsIgnored() {
+        XCTAssertEqual(tint([(70, 255, 255, 255, 255), (30, 0x1E, 0x8C, 0xFF, 255)]), 0x1E8CFF)
+    }
+
+    func testTransparentPixelsAreIgnored() {
+        XCTAssertEqual(tint([(90, 255, 0, 0, 0), (10, 0x1E, 0x8C, 0xFF, 255)]), 0x1E8CFF)
+    }
+
+    func testGreyIconFallsBackToAverage() {
+        XCTAssertEqual(tint([(50, 0x80, 0x80, 0x80, 255), (50, 0xA0, 0xA0, 0xA0, 255)]), 0x909090)
+    }
+
+    func testSpeckOfColorDoesNotWin() {
+        // 1% red anti-aliasing on a grey icon: the plain average, still grey.
+        XCTAssertEqual(tint([(99, 0x80, 0x80, 0x80, 255), (1, 255, 0, 0, 255)]), 0x817F7F)
+    }
+
+    func testEmptyImage() {
+        XCTAssertNil(IconTint.dominantColor(rgba: [], width: 0, height: 0))
+        XCTAssertNil(tint([(10, 0, 0, 0, 0)]))
+    }
+}
+
+final class CraneArtTests: XCTestCase {
+    func testFacetsStayInsideTheBox() {
+        XCTAssertFalse(CraneArt.facets.isEmpty)
+        for facet in CraneArt.facets {
+            XCTAssertGreaterThanOrEqual(facet.points.count, 3)
+            XCTAssertTrue((-1...1).contains(facet.shade))
+            for p in facet.points {
+                XCTAssertTrue((0...100).contains(p.x) && (0...100).contains(p.y), "\(p) outside the box")
+            }
+        }
+    }
+
+    func testMidTintsAreUnchanged() {
+        let green = CraneArt.displayTint(r: 0x25 / 255.0, g: 0xD3 / 255.0, b: 0x66 / 255.0, darkBackground: false)
+        XCTAssertEqual(green.g, 0xD3 / 255.0, accuracy: 0.0001)
+        let blue = CraneArt.displayTint(r: 0x1E / 255.0, g: 0x8C / 255.0, b: 1, darkBackground: true)
+        XCTAssertEqual(blue.b, 1, accuracy: 0.0001)
+    }
+
+    func testPaleTintDarkensOnLightAndBlackLiftsOnDark() {
+        let lavender = CraneArt.displayTint(r: 0xE3 / 255.0, g: 0xD7 / 255.0, b: 0xF5 / 255.0, darkBackground: false)
+        XCTAssertLessThan(lavender.r, 0xE3 / 255.0)
+        let black = CraneArt.displayTint(r: 0.1, g: 0.08, b: 0.08, darkBackground: true)
+        XCTAssertGreaterThan(black.r, 0.1)
+        // Pale on dark and dark on light already read well: left alone.
+        XCTAssertEqual(CraneArt.displayTint(r: 0.9, g: 0.85, b: 0.95, darkBackground: true).r, 0.9, accuracy: 0.0001)
+    }
+}

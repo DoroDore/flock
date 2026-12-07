@@ -222,12 +222,7 @@ struct SwitcherCard: View {
 
     private func singleContent(_ member: SwitcherItem.Member) -> some View {
         VStack(spacing: 0) {
-            ZStack(alignment: .bottomTrailing) {
-                icon(member, size: 56)
-                if member.isDimmed {
-                    badge(member, ring: 20, symbol: 16).offset(x: 4, y: 4)
-                }
-            }
+            mark(member, crane: 56, badge: 22)
             Color.clear.frame(height: 6)
             singleTitle(member)
             if member.showsSubtitle {
@@ -339,12 +334,7 @@ struct SwitcherCard: View {
 
     private func pairMember(_ member: SwitcherItem.Member) -> some View {
         VStack(spacing: 3) {
-            ZStack(alignment: .bottomTrailing) {
-                icon(member, size: 48)
-                if member.isDimmed {
-                    badge(member, ring: 16, symbol: 13).offset(x: 3, y: 3)
-                }
-            }
+            mark(member, crane: 48, badge: 19)
             Circle()
                 .fill(isFocus(member) ? Color.primary.opacity(0.55) : Color.clear)
                 .frame(width: 4, height: 4)
@@ -377,17 +367,37 @@ struct SwitcherCard: View {
 
     // MARK: Shared pieces
 
-    private func icon(_ member: SwitcherItem.Member, size: CGFloat) -> some View {
-        Image(nsImage: member.icon)
-            .resizable()
-            .interpolation(.high)
-            .frame(width: size, height: size)
-            // Opacity on the image only, so the badge stays solid.
-            .opacity(member.isDimmed ? 0.45 : 1)
+    /// The window's crane, tinted with its colour, with the app icon tucked
+    /// into the bottom-right corner so apps stay easy to tell apart. A
+    /// minimized or hidden window fades, and the badge gets a small status
+    /// symbol of its own.
+    private func mark(_ member: SwitcherItem.Member, crane: CGFloat, badge: CGFloat) -> some View {
+        let dim = member.isDimmed ? 0.45 : 1
+        let overhang = (badge * 0.18).rounded()
+        return ZStack(alignment: .bottomTrailing) {
+            // Opacity on each layer, never on the stack, so nothing is
+            // composited offscreen.
+            CraneView(tint: member.craneTint)
+                .frame(width: crane, height: crane)
+                .opacity(dim)
+            Image(nsImage: member.icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: badge, height: badge)
+                .opacity(member.isDimmed ? 0.7 : 1)
+                .overlay(alignment: .bottomTrailing) {
+                    if member.isDimmed {
+                        status(member, ring: (badge * 0.64).rounded(), symbol: (badge * 0.5).rounded())
+                            .offset(x: overhang, y: overhang)
+                    }
+                }
+                .offset(x: overhang, y: overhang)
+        }
+        .frame(width: crane, height: crane)
     }
 
     /// Minimized, or the whole app is hidden (which wins).
-    private func badge(_ member: SwitcherItem.Member, ring: CGFloat, symbol: CGFloat) -> some View {
+    private func status(_ member: SwitcherItem.Member, ring: CGFloat, symbol: CGFloat) -> some View {
         ZStack {
             Circle().fill(Color(nsColor: .windowBackgroundColor)).frame(width: ring, height: ring)
             Image(systemName: member.window.isAppHidden ? "eye.slash.circle.fill" : "minus.circle.fill")

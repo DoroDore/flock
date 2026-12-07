@@ -14,6 +14,9 @@ struct SwitcherItem: Identifiable {
         let subtitle: String
         let subtitleKind: WindowIdentity.SubtitleKind
         let tagColor: NSColor?
+        /// The crane's colour: the tag or Chrome profile colour, else the
+        /// app icon's own colour.
+        let craneTint: NSColor
 
         var isDimmed: Bool { window.isMinimized || window.isAppHidden }
         /// Long titles with no spaces get one line, cut in the middle.
@@ -199,7 +202,8 @@ final class SwitcherController {
             title: title.isEmpty ? window.appName : title,
             subtitle: identity.subtitle,
             subtitleKind: identity.subtitleKind,
-            tagColor: identity.color
+            tagColor: identity.color,
+            craneTint: identity.color ?? self.identity.iconTint(for: window, icon: icon)
         )
     }
 }
