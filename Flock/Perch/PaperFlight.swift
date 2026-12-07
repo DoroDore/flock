@@ -30,7 +30,9 @@ final class PaperFlightController {
     private var panel: NSPanel?
 
     func fly(_ flights: [Flight]) {
-        guard !flights.isEmpty, let screen = NSScreen.screens.first else { return }
+        // Not over a full-screen app, where the perch is hidden too.
+        guard !flights.isEmpty, let screen = NSScreen.screens.first,
+              !FullScreenSpace.isShowing(on: screen) else { return }
         let panel = self.panel ?? makePanel()
         if panel.frame != screen.frame { panel.setFrame(screen.frame, display: false) }
         model.flights += flights

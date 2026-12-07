@@ -30,6 +30,10 @@ final class PerchPanelController {
     private let label = PerchLabel()
     private var cancellables: Set<AnyCancellable> = []
     private var screenToken: NSObjectProtocol?
+    private var spaceToken: NSObjectProtocol?
+    /// The perch's display is showing a full-screen app: the branch keeps
+    /// out of the way until you leave it.
+    private var overFullScreen = false
     /// App icons by process. Each lookup gives a new image object, and
     /// SwiftUI crossfades an image that changes mid-animation, which would
     /// leave a fading copy behind a sliding crane.
@@ -115,13 +119,38 @@ final class PerchPanelController {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.reload(animated: false) }
         }
+        // Entering or leaving a full-screen app switches Space. Check again
+        // a moment later too, in case the switch is still settling.
+        spaceToken = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.checkFullScreen()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.checkFullScreen() }
+            }
+        }
+        overFullScreen = screen.map(FullScreenSpace.isShowing) ?? false
         reload(animated: false)
+    }
+
+    private func checkFullScreen() {
+        let now = screen.map(FullScreenSpace.isShowing) ?? false
+        guard now != overFullScreen else { return }
+        overFullScreen = now
+        if now {
+            label.hide()
+            panel.orderOut(nil)
+        } else {
+            reload(animated: false)
+        }
     }
 
     func stop() {
         cancellables.removeAll()
         if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
         screenToken = nil
+        if let spaceToken { NSWorkspace.shared.notificationCenter.removeObserver(spaceToken) }
+        spaceToken = nil
         label.hide()
         flights.cancelAll()
         panel.orderOut(nil)
@@ -250,6 +279,11 @@ final class PerchPanelController {
         }
         if let hovered = model.hovered, !model.shownTiles.contains(where: { $0.id == hovered }) {
             model.hovered = nil
+        }
+        guard !overFullScreen else {
+            label.hide()
+            panel.orderOut(nil)
+            return
         }
         panel.orderFrontRegardless()
         if !arriving.isEmpty { flyIn(arriving) }
