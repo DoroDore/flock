@@ -8,11 +8,11 @@ enum ParkMethod: String, Codable {
     case corner
     /// Minimized, for windows that wouldn't move: restored by unminimizing.
     case minimize
-    /// Moved into a corner, then minimized there, so it's out of Mission
-    /// Control while its app still has other windows open (hiding the app
-    /// would hide those too). Minimizing from the corner keeps the Dock's
-    /// animation mostly off screen. Restored by unminimizing, which brings
-    /// it back in the corner, out of sight, then moving it back.
+    /// Minimized with its app hidden for a moment, so the Dock's animation
+    /// doesn't play: for a window whose app still has other windows open
+    /// (hiding the app would hide those too). Keeps it out of Mission
+    /// Control. Restored by unminimizing, which brings it out of the Dock
+    /// to where it was.
     case tucked
 }
 

@@ -38,6 +38,10 @@ final class PerchPanelController {
     /// Every item seen so far, to tell a window that was just parked from
     /// one already on the perch (or left from the last run).
     private var knownItems: Set<PerchItem.ID>?
+    /// Items with a minimized window, as of the last reload. Whichever way
+    /// one comes back, the Dock's own animation brings it, so its crane
+    /// folds away with no paper flying out.
+    private var minimizedItems: Set<PerchItem.ID> = []
 
     // Timings, in seconds. Parking: the window turns into a sheet of paper
     // that flies to the branch as the branch grows to make room, and the
@@ -182,11 +186,14 @@ final class PerchPanelController {
         // Ones brought back from the perch already folded away, and their
         // paper already flew; the rest (focused some other way, closed, or
         // pushed into "+N") fold away now.
+        defer {
+            minimizedItems = Set(store.items.filter { $0.windows.contains { $0.method != .corner } }.map(\.id))
+        }
         let alreadyGone = Set(allLeaving.map(\.tile.id).filter { model.foldingAway.contains($0) })
         model.foldingAway.subtract(alreadyGone)
         let leaving = allLeaving.filter { !alreadyGone.contains($0.tile.id) }
         if animate, !leaving.isEmpty {
-            flyOut(leaving.filter { !itemIDs.contains($0.tile.id) })
+            flyOut(leaving.filter { !itemIDs.contains($0.tile.id) && !minimizedItems.contains($0.tile.id) })
             model.departures += leaving
             let gone = Set(leaving.map(\.id))
             // Kept until the branch has closed up too, so the panel isn't
@@ -323,14 +330,25 @@ final class PerchPanelController {
     /// unfolds as a sheet of paper flies out of it, grows and unfolds over
     /// where its window goes, and the window comes back under the sheet as
     /// it lands, then the sheet fades away.
+    ///
+    /// Except a minimized window: unminimizing always plays the Dock's
+    /// animation, so that's how it comes back, as its crane folds away,
+    /// with no paper on top. (A tiled pair with one comes back together.)
     private func restore(_ ids: [PerchItem.ID], focus: CGWindowID?) {
         label.hide()
-        let items = ids.compactMap { id in store.items.first { $0.id == id } }
+        var items = ids.compactMap { id in store.items.first { $0.id == id } }
             .filter { !model.foldingAway.contains($0.id) }
         guard !items.isEmpty else { return }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             for item in items { parker.restore(item, focus: focus) }
             return
+        }
+        // (Their cranes fold away as they leave the store: see reload.)
+        let fromDock = items.filter { $0.windows.contains { $0.method != .corner } }
+        if !fromDock.isEmpty {
+            for item in fromDock { parker.restore(item, focus: focus) }
+            items.removeAll { item in fromDock.contains { $0.id == item.id } }
+            guard !items.isEmpty else { return }
         }
 
         let visible = ScreenGeometry.visibleFramesInAXSpace()
@@ -344,8 +362,7 @@ final class PerchPanelController {
             for (i, (member, bird)) in zip(tile.members, birds).enumerated() {
                 guard let parked = item.windows.first(where: { $0.windowID == member.window.id }) else { continue }
                 // Where putBack will put it.
-                let target = parked.method != .minimize
-                    ? ParkGeometry.restoreFrame(saved: parked.frame, visibleFrames: visible) : parked.frame
+                let target = ParkGeometry.restoreFrame(saved: parked.frame, visibleFrames: visible)
                 guard onMainDisplay(target) else { continue }
                 var flight = PaperFlightController.Flight(
                     window: target, crane: axRect(bird.frame), tint: member.craneTint, icon: tile.icons[i],
@@ -355,9 +372,6 @@ final class PerchPanelController {
             }
         }
         flights.fly(list)
-        // Minimized windows come out of the Dock into their corners now,
-        // out of sight, so they're ready to move back as the paper lands.
-        for item in items { parker.unminimizeTucked(item) }
 
         // As the paper lands: put the windows back under it.
         let landed = list.isEmpty ? 0 : Self.flightBack * (1 - Self.landingFade)
