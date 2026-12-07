@@ -7,7 +7,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// How many recent windows the Tag Window submenu lists.
     private static let tagMenuLimit = 25
 
-    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let permission: AccessibilityPermission
     private let servicesProvider: () -> AppServices?
@@ -23,8 +23,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         super.init()
 
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "bird", accessibilityDescription: "Flock")
-            button.image?.isTemplate = true
+            button.image = CraneMenuBarIcon.image()
         }
         menu.delegate = self
         menu.autoenablesItems = false
