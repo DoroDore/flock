@@ -100,6 +100,40 @@ enum WindowActivator {
         }
     }
 
+    // MARK: One window at a time
+
+    /// Brings just this window forward and focuses it, leaving its app's
+    /// other windows where they are (`SkyLight`). Falls back to `activate`
+    /// if that isn't available.
+    static func bringForward(_ window: TrackedWindow) {
+        prepare(window)
+        guard SkyLight.bringForward(pid: window.pid, windowID: window.id) else { return activate(window) }
+        raise(window)
+        // Some apps reorder their windows a moment after activating: check
+        // once things settle, unless you've switched somewhere else.
+        let myGeneration = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            guard myGeneration == generation else { return }
+            let focused = AXElement.application(pid: window.pid).focusedWindow
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier != window.pid
+                    || focused != window.element else { return }
+            Log.activation.info("bring forward \(window.label, privacy: .public) again: focus didn't land")
+            _ = SkyLight.bringForward(pid: window.pid, windowID: window.id)
+            raise(window)
+        }
+    }
+
+    /// Brings both windows of a pair forward, one window each (no other
+    /// windows of their apps), and leaves `focus` focused.
+    static func bringPairForward(focus: TrackedWindow, partner: TrackedWindow) {
+        prepare(partner)
+        guard SkyLight.bringForward(pid: partner.pid, windowID: partner.id) else {
+            return activatePair(focus: focus, partner: partner)
+        }
+        partner.element.perform(kAXRaiseAction)
+        bringForward(focus)
+    }
+
     /// Unhides the app and unminimizes the window, if needed.
     private static func prepare(_ window: TrackedWindow) {
         if let app = NSRunningApplication(processIdentifier: window.pid), app.isHidden { app.unhide() }

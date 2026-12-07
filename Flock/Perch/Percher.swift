@@ -6,9 +6,11 @@ import ApplicationServices
 ///
 /// Perching never moves, hides or minimizes a window: it stays exactly
 /// where it is, and Mission Control, the Dock and Cmd-Tab treat it like any
-/// other window. Clicking its crane brings it forward (`bringForward`). A
-/// window in a tiled pair is perched with its partner, and the two come
-/// forward together.
+/// other window. It just drops behind the window you were in before
+/// (`sendBack`). Clicking its crane brings it forward (`bringForward`), on
+/// its own, not with the rest of its app's windows; clicking again sends it
+/// back. A window in a tiled pair is perched with its partner, and the two
+/// move together.
 ///
 /// (Flock used to *park* windows instead, tucking them out of sight; see
 /// `LegacyPerch` for putting back any that version left behind.)
@@ -16,6 +18,8 @@ import ApplicationServices
 final class Percher {
     /// How long a minimized window takes to come out of the Dock, at most.
     private static let outOfDockTimeout: TimeInterval = 1.0
+    /// A just-perched window drops back once its paper has appeared over it.
+    private static let sendBackDelay: TimeInterval = 0.06
 
     let store: PerchStore
     private let tracker: WindowTracker
@@ -66,8 +70,14 @@ final class Percher {
            let partner = tracker.refresh(partnerID) {
             members = pair.left == id ? [window, partner] : [partner, window]
         }
-        store.add(PerchItem(windows: members.map(Self.record), focusID: id))
+        let item = PerchItem(windows: members.map(Self.record), focusID: id)
+        store.add(item)
         Log.perch.notice("perched \(members.map(\.label).joined(separator: " + "), privacy: .public)")
+        // Out of your way until you click its crane.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sendBackDelay) { [weak self] in
+            guard let self, isInFront(item) else { return }
+            sendBack(item)
+        }
     }
 
     func remove(_ id: PerchItem.ID) {
@@ -100,10 +110,10 @@ final class Percher {
             // Fresh copies: a window that was minimized isn't any more.
             let focusNow = tracker.refresh(focusWindow.id) ?? focusWindow
             if let partner {
-                WindowActivator.activatePair(focus: focusNow, partner: tracker.refresh(partner.id) ?? partner)
+                WindowActivator.bringPairForward(focus: focusNow, partner: tracker.refresh(partner.id) ?? partner)
                 tracker.noteActivated(partner.id)
             } else {
-                WindowActivator.activate(focusNow)
+                WindowActivator.bringForward(focusNow)
             }
             tracker.noteActivated(focusNow.id)
         }
@@ -123,6 +133,67 @@ final class Percher {
             guard WindowActivator.switchCount == switches else { return }
             bring()
         }
+    }
+
+    /// You're in one of the item's windows right now.
+    func isInFront(_ item: PerchItem) -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              item.windows.contains(where: { $0.pid == app.processIdentifier }),
+              let focused = AXElement.application(pid: app.processIdentifier).focusedWindow?.windowID else {
+            return false
+        }
+        return item.contains(focused)
+    }
+
+    /// Puts an item's windows back behind the window you were in before
+    /// them (and its partner, if it's tiled): that window comes forward and
+    /// gets focus. macOS has no way to push a window to the back, so this is
+    /// as far back as it goes; nothing gets hidden or moved.
+    ///
+    /// Returns false if there was nothing to send it behind (it's the only
+    /// window you can see), and it stays in front.
+    @discardableResult
+    func sendBack(_ item: PerchItem) -> Bool {
+        let onScreen = WindowTracker.onScreenWindowIDs()
+        // Other perched windows don't count: sending one back mustn't bring
+        // another forward.
+        func usable(_ window: TrackedWindow) -> Bool {
+            !item.contains(window.id) && !store.isPerched(window.id) && window.isVisible
+                && onScreen.contains(window.id)
+        }
+        let candidates = tracker.orderedWindows.filter(usable)
+        guard let previous = candidates.first else {
+            Log.perch.info("nothing to send the perched window behind")
+            return false
+        }
+        WindowActivator.cancelPending()
+        var front = [previous]
+        if let pair = tracker.pairs.first(where: { $0.left == previous.id || $0.right == previous.id }),
+           let partnerID = pair.partner(of: previous.id), let partner = tracker.windows[partnerID], usable(partner) {
+            WindowActivator.bringPairForward(focus: previous, partner: partner)
+            tracker.noteActivated(partnerID)
+            front.append(partner)
+        } else {
+            WindowActivator.bringForward(previous)
+        }
+        tracker.noteActivated(previous.id)
+
+        // The window you were in may not cover the perched one (it's on
+        // another display, or small). Then the most recent window that does
+        // goes over it too, without taking focus.
+        let perchedFrames = item.windowIDs.compactMap { tracker.windows[$0]?.frame }
+        func covers(_ window: TrackedWindow) -> Bool { perchedFrames.contains { $0.intersects(window.frame) } }
+        if !front.contains(where: covers),
+           let cover = candidates.first(where: { candidate in covers(candidate) && !front.contains { $0.id == candidate.id } }) {
+            let switches = WindowActivator.switchCount
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard WindowActivator.switchCount == switches else { return }
+                cover.element.perform(kAXRaiseAction)
+                // Raising can pull focus within the app; keep it where it was.
+                for window in front.reversed() where window.pid == cover.pid { window.element.perform(kAXRaiseAction) }
+            }
+        }
+        return true
     }
 
     // MARK: Tracker events

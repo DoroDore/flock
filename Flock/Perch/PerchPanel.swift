@@ -91,7 +91,9 @@ final class PerchPanelController {
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.contentView = hosting
 
+        model.onTap = { [weak self] id in self?.toggle(id) }
         model.onBringForward = { [weak self] id, windowID in self?.bringForward(id, focus: windowID) }
+        model.onSendBack = { [weak self] id in self?.sendBack(id) }
         model.onRemove = { [weak self] id in self?.percher.remove(id) }
         model.onClear = { [weak self] in self?.percher.clear() }
         model.onHover = { [weak self] _ in self?.updateLabel() }
@@ -111,6 +113,13 @@ final class PerchPanelController {
             MainActor.assumeIsolated { self?.reload(animated: false) }
         }
         reload(animated: false)
+    }
+
+    /// A perched window the tracker only just found (its app was slow to
+    /// answer Accessibility at launch, or it's back from another Space): its
+    /// crane can show now.
+    func windowAdded(_ window: TrackedWindow) {
+        if store.isPerched(window.id) { reload(animated: false) }
     }
 
     func stop() {
@@ -141,7 +150,10 @@ final class PerchPanelController {
         var icons: [pid_t: NSImage] = [:]
         let tiles: [PerchModel.Tile] = store.items.reversed().compactMap { item in
             let members = item.windowIDs.compactMap { tracker.windows[$0] }.map(makeMember)
-            guard !members.isEmpty else { return nil }
+            guard !members.isEmpty else {
+                Log.perch.debug("perched \(item.windows.map(\.appName).joined(separator: " + "), privacy: .public) window not tracked yet")
+                return nil
+            }
             for member in members where icons[member.window.pid] == nil {
                 icons[member.window.pid] = self.icons[member.window.pid] ?? member.icon
             }
@@ -237,19 +249,25 @@ final class PerchPanelController {
 
     /// Paper flies from each just-perched window to its crane.
     private func flyIn(_ ids: Set<PerchItem.ID>) {
-        let onScreen = WindowTracker.onScreenWindowIDs()
-        var list: [PaperFlightController.Flight] = []
-        for (tile, geometry) in zip(model.shownTiles, model.layout.tiles) where ids.contains(tile.id) {
-            let birds = geometry.shifted(by: model.originX).birds
-            for (index, (member, bird)) in zip(tile.members, birds).enumerated() {
-                guard let window = flightFrame(of: member.window.id, onScreen: onScreen) else { continue }
-                list.append(.init(window: window, crane: axRect(bird.frame), tint: member.craneTint,
-                                  icon: tile.icons[index], toPerch: true, duration: Self.flightIn))
-            }
-        }
-        flights.fly(list)
+        flights.fly(ids.flatMap { toPerchFlights($0) })
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.flightIn) { [weak self] in
             for id in ids { self?.model.foldDelays[id] = nil }
+        }
+    }
+
+    /// Paper lifting off each of an item's windows you can see and flying to
+    /// its crane.
+    private func toPerchFlights(_ id: PerchItem.ID) -> [PaperFlightController.Flight] {
+        guard let index = model.shownTiles.firstIndex(where: { $0.id == id }),
+              index < model.layout.tiles.count else { return [] }
+        let tile = model.shownTiles[index]
+        let birds = model.layout.tiles[index].shifted(by: model.originX).birds
+        let onScreen = WindowTracker.onScreenWindowIDs()
+        return zip(tile.members, birds).enumerated().compactMap { i, pair in
+            let (member, bird) = pair
+            guard let window = flightFrame(of: member.window.id, onScreen: onScreen) else { return nil }
+            return .init(window: window, crane: axRect(bird.frame), tint: member.craneTint,
+                         icon: tile.icons[i], toPerch: true, duration: Self.flightIn)
         }
     }
 
@@ -289,6 +307,24 @@ final class PerchPanelController {
     }
 
     // MARK: Actions
+
+    /// A click on a crane: brings its windows forward, or, if you're in them
+    /// already, sends them back (paper flies from them back to the crane as
+    /// they drop behind).
+    private func toggle(_ id: PerchItem.ID) {
+        guard let item = store.items.first(where: { $0.id == id }) else { return }
+        if percher.isInFront(item) { sendBack(id) } else { bringForward(id, focus: nil) }
+    }
+
+    /// Only if you're in the item's windows: otherwise there's nothing to
+    /// send back. The paper flies only if it actually went behind something.
+    private func sendBack(_ id: PerchItem.ID) {
+        guard let item = store.items.first(where: { $0.id == id }), percher.isInFront(item) else { return }
+        label.hide()
+        let paper = toPerchFlights(id)
+        guard percher.sendBack(item) else { return }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { flights.fly(paper) }
+    }
 
     /// Brings an item's windows forward from its crane: a sheet of paper
     /// flies out of the crane, grows and unfolds over the window, and the
@@ -437,8 +473,11 @@ final class PerchModel: ObservableObject {
     @Published var width: CGFloat = 0
     /// Where `layout`'s x = 0 is in the panel.
     var originX: CGFloat { width - layout.length }
+    /// A click on a crane: forward, or back if you're in its windows already.
+    var onTap: ((PerchItem.ID) -> Void)?
     /// Bring an item forward, focusing this window of a pair (nil: the default).
     var onBringForward: ((PerchItem.ID, CGWindowID?) -> Void)?
+    var onSendBack: ((PerchItem.ID) -> Void)?
     var onRemove: ((PerchItem.ID) -> Void)?
     var onClear: (() -> Void)?
     var onHover: ((PerchItem.ID?) -> Void)?
@@ -677,7 +716,7 @@ private struct PerchHitArea: View {
             .frame(width: geometry.hitRect.width, height: geometry.hitRect.height)
             .contentShape(Rectangle())
             .onHover { model.hover(tile.id, $0) }
-            .onTapGesture { model.onBringForward?(tile.id, nil) }
+            .onTapGesture { model.onTap?(tile.id) }
             .contextMenu {
                 Button(tile.members.count == 2 ? "Bring Pair Forward" : "Bring Forward") {
                     model.onBringForward?(tile.id, nil)
@@ -689,6 +728,7 @@ private struct PerchHitArea: View {
                         }
                     }
                 }
+                Button(tile.members.count == 2 ? "Send Pair Back" : "Send Back") { model.onSendBack?(tile.id) }
                 Divider()
                 Button("Remove from Perch") { model.onRemove?(tile.id) }
                 Button("Clear Perch") { model.onClear?() }
@@ -696,7 +736,7 @@ private struct PerchHitArea: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Perched: \(tile.members.map(\.title).joined(separator: " and "))")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { model.onBringForward?(tile.id, nil) }
+            .accessibilityAction { model.onTap?(tile.id) }
             // Placed by layout, not offset, so hover tracking is in the
             // right place too.
             .position(x: geometry.hitRect.midX, y: geometry.hitRect.midY)

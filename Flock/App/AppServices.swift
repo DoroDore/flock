@@ -40,6 +40,7 @@ final class AppServices {
             if self.tags.tag(for: scope) != nil { self.tags.set(nil, for: scope) }
         }
         tracker.onWindowTitleChanged = { [weak self] in self?.percher.windowTitleChanged($0) }
+        tracker.onWindowAdded = { [weak self] in self?.perchPanel.windowAdded($0) }
         switcher.onPerch = { [weak self] in self?.percher.toggleFrontmost() }
 
         tracker.start()
