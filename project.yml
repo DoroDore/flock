@@ -1,0 +1,63 @@
+# Generate Flock.xcodeproj with:  xcodegen generate
+name: Flock
+options:
+  bundleIdPrefix: net.theozhu
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    DEVELOPMENT_TEAM: B3G85AZ4K5
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "Apple Development"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+targets:
+  Flock:
+    type: application
+    platform: macOS
+    sources: [Flock]
+    info:
+      path: Flock/Info.plist
+      properties:
+        CFBundleName: Flock
+        CFBundleDisplayName: Flock
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "14.0"
+        # Menu bar only: no Dock icon, no main menu.
+        LSUIElement: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.theozhu.Flock
+        # Accessibility APIs don't work inside the App Sandbox, so it stays off.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+  FlockTests:
+    type: bundle.unit-test
+    platform: macOS
+    # The tests compile the pure (AppKit-free) logic directly, with no host app,
+    # so running them never launches Flock or touches Accessibility.
+    sources:
+      - FlockTests
+      - Flock/Geometry/ScreenGeometry.swift
+      - Flock/Pairs/PairDetector.swift
+      - Flock/Switcher/Shortcut.swift
+      - Flock/Switcher/SwitcherKeyLogic.swift
+      - Flock/Switcher/SwitcherSelection.swift
+      - Flock/Identity/ChromeProfileResolver.swift
+      - Flock/Identity/TagStore.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: net.theozhu.FlockTests
+schemes:
+  Flock:
+    build:
+      targets:
+        Flock: all
+        FlockTests: [test]
+    test:
+      targets: [FlockTests]

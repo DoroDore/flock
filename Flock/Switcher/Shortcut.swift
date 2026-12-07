@@ -1,0 +1,62 @@
+import Foundation
+
+/// A keyboard shortcut: modifier keys you hold plus one key you press.
+///
+/// Modifier bits are the same in AppKit (`NSEvent.ModifierFlags`) and
+/// CoreGraphics (`CGEventFlags`): shift 1<<17, control 1<<18, option 1<<19,
+/// command 1<<20. So one raw value works for both.
+struct Shortcut: Codable, Equatable {
+    var keyCode: UInt16
+    var modifiers: UInt64
+    /// What to show for the key, e.g. "Tab" or "`". Saved at record time,
+    /// since turning a key code into a character depends on the layout.
+    var keyLabel: String
+
+    static let shift: UInt64 = 1 << 17
+    static let control: UInt64 = 1 << 18
+    static let option: UInt64 = 1 << 19
+    static let command: UInt64 = 1 << 20
+    static let relevantModifiers = shift | control | option | command
+    /// The modifiers you hold while switching (everything except Shift).
+    static let holdModifiers = control | option | command
+
+    static let tabKeyCode: UInt16 = 48
+    static let escapeKeyCode: UInt16 = 53
+    static let returnKeyCode: UInt16 = 36
+    static let leftArrowKeyCode: UInt16 = 123
+    static let rightArrowKeyCode: UInt16 = 124
+
+    /// Option-Tab: Cmd-Tab stays free for Vorssaint's switcher.
+    static let defaultSwitcher = Shortcut(keyCode: tabKeyCode, modifiers: option, keyLabel: "Tab")
+
+    /// The modifiers that must stay held while the switcher is open.
+    var holdMask: UInt64 { modifiers & Self.holdModifiers }
+
+    /// A valid switcher shortcut needs at least one of Control, Option, Command,
+    /// because releasing them is what commits the switch.
+    var isValidForSwitcher: Bool { holdMask != 0 }
+
+    var displayString: String {
+        var s = ""
+        if modifiers & Self.control != 0 { s += "⌃" }
+        if modifiers & Self.option != 0 { s += "⌥" }
+        if modifiers & Self.shift != 0 { s += "⇧" }
+        if modifiers & Self.command != 0 { s += "⌘" }
+        return s + keyLabel
+    }
+}
+
+extension Shortcut {
+    private static let defaultsKey = "switcherShortcut"
+
+    static func loadSwitcher(from defaults: UserDefaults = .standard) -> Shortcut {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let shortcut = try? JSONDecoder().decode(Shortcut.self, from: data),
+              shortcut.isValidForSwitcher else { return .defaultSwitcher }
+        return shortcut
+    }
+
+    func saveAsSwitcher(to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.defaultsKey) }
+    }
+}
