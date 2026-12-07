@@ -495,14 +495,34 @@ final class Parker {
         WindowActivator.cancelPending()
         let focusID = focus ?? item.focusID
         let focusWindow = restored.first { $0.id == focusID } ?? restored[0]
-        if let partner = restored.first(where: { $0.id != focusWindow.id }) {
-            WindowActivator.activatePair(focus: focusWindow, partner: partner)
-            tracker.noteActivated(partner.id)
-        } else {
-            WindowActivator.activate(focusWindow)
-        }
+        let partner = restored.first { $0.id != focusWindow.id }
         tracker.noteActivated(focusWindow.id)
+        let bringForward = { [weak self] in
+            if let partner {
+                WindowActivator.activatePair(focus: focusWindow, partner: partner)
+                self?.tracker.noteActivated(partner.id)
+                self?.tracker.noteActivated(focusWindow.id)
+            } else {
+                WindowActivator.activate(focusWindow)
+            }
+        }
+        // A window coming out of the Dock can't be raised or focused until
+        // it's all the way out (most of a second): until then its app's
+        // other windows win (Claude's main window over a popped-out one).
+        let unminimizing = restored.filter { window in
+            item.windows.contains { $0.windowID == window.id && $0.method != .corner }
+        }.map(\.element)
+        guard !unminimizing.isEmpty else { return bringForward() }
+        let switches = WindowActivator.switchCount
+        Self.poll(Self.outOfDockTimeout, { unminimizing.allSatisfy { !$0.isMinimized } }) { _ in
+            // You've switched somewhere else meanwhile: leave it.
+            guard WindowActivator.switchCount == switches else { return }
+            bringForward()
+        }
     }
+
+    /// How long a window takes to come out of the Dock, at most.
+    private static let outOfDockTimeout: TimeInterval = 1.0
 
     /// Moves (or unminimizes) one window back. Returns it with its frame
     /// re-read, or nil if it isn't tracked or didn't come back.

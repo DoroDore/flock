@@ -26,6 +26,10 @@ enum WindowActivator {
     /// partner's app checks it before finishing, so a newer switch wins.
     private static var generation = 0
 
+    /// Changes with every switch, so code that waits before activating can
+    /// tell whether you've switched somewhere else meanwhile.
+    static var switchCount: Int { generation }
+
     /// Call before every switch: any pair activation still in progress
     /// gives up instead of taking focus back later.
     static func cancelPending() {
