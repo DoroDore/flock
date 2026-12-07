@@ -7,9 +7,14 @@ import SwiftUI
 /// parked window or pair. Each crane's app icon hangs below it on a string.
 /// Click a crane to bring its window back; right-click for more.
 ///
-/// The panel is exactly as big as the branch. Its background is clear, and
-/// macOS sends clicks on clear pixels to the windows underneath, so only the
-/// cranes (each has a nearly invisible hit area) and the branch take clicks.
+/// The panel is as wide as the branch can get, so the branch can grow and
+/// shrink inside it. Its background is clear, and macOS sends clicks on
+/// clear pixels to the windows underneath, so only the cranes (each has a
+/// nearly invisible hit area) and the branch take clicks.
+///
+/// A parked window's crane folds itself up on the branch as the branch grows
+/// to make room; one that comes back unfolds and fades where it stood, then
+/// the branch closes the gap (`CraneFold`).
 /// It floats above normal windows, never takes focus, and shows on every
 /// Space. Hovering a crane shows its window's title in a separate label
 /// panel that ignores the mouse entirely.
@@ -25,6 +30,28 @@ final class PerchPanelController {
     private let label = PerchLabel()
     private var cancellables: Set<AnyCancellable> = []
     private var screenToken: NSObjectProtocol?
+    /// App icons by process. Each lookup gives a new image object, and
+    /// SwiftUI crossfades an image that changes mid-animation, which would
+    /// leave a fading copy behind a sliding crane.
+    private var icons: [pid_t: NSImage] = [:]
+
+    // Timings, in seconds, about 0.4 in all. Parking: the branch grows, and
+    // the crane folds up once the tip is nearly there. Coming back: the
+    // crane unfolds, and the branch starts closing up just before it's gone.
+    static var foldIn: Double { 0.32 * slowMotion }
+    static var foldInDelay: Double { 0.08 * slowMotion }
+    static var foldOut: Double { 0.24 * slowMotion }
+    private static var branchMove: Double { 0.22 * slowMotion }
+    private static var closeUpDelay: Double { 0.14 * slowMotion }
+
+    private static let slowMotion: Double = {
+        #if DEBUG
+        // `-debugPerchSlowMotion 10` to watch the folds frame by frame.
+        let factor = UserDefaults.standard.double(forKey: "debugPerchSlowMotion")
+        if factor > 0 { return factor }
+        #endif
+        return 1
+    }()
 
     init(store: PerchStore, parker: Parker, tracker: WindowTracker,
          makeMember: @escaping (TrackedWindow) -> SwitcherItem.Member) {
@@ -68,9 +95,9 @@ final class PerchPanelController {
         screenToken = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reload() }
+            MainActor.assumeIsolated { self?.reload(animated: false) }
         }
-        reload()
+        reload(animated: false)
     }
 
     func stop() {
@@ -95,39 +122,104 @@ final class PerchPanelController {
         return min(560, (screen.visibleFrame.width * 0.4).rounded())
     }
 
-    private func reload() {
+    private func reload(animated: Bool = true) {
         // Newest on the left, so the cranes already there keep their places.
+        var icons: [pid_t: NSImage] = [:]
         let tiles: [PerchModel.Tile] = store.items.reversed().compactMap { item in
             let members = item.windowIDs.compactMap { tracker.windows[$0] }.map(makeMember)
             guard !members.isEmpty else { return nil }
-            return PerchModel.Tile(id: item.id, members: members, focusID: item.focusID)
+            for member in members where icons[member.window.pid] == nil {
+                icons[member.window.pid] = self.icons[member.window.pid] ?? member.icon
+            }
+            return PerchModel.Tile(id: item.id, members: members, focusID: item.focusID,
+                                   icons: members.map { icons[$0.window.pid] ?? $0.icon })
         }
-        guard !tiles.isEmpty, let screen else {
-            model.tiles = []
-            model.hovered = nil
-            label.hide()
-            panel.orderOut(nil)
+        self.icons = icons
+        guard let screen else {
+            hideNow()
             return
         }
-        let layout = PerchLayout.layout(birds: tiles.map(\.members.count), maxLength: Self.maxLength(on: screen))
-        model.tiles = tiles
-        model.layout = layout
+        let maxLength = Self.maxLength(on: screen)
+        let layout = tiles.isEmpty
+            ? PerchLayout.Result(length: 0, tiles: [], overflow: 0, overflowTag: nil)
+            : PerchLayout.layout(birds: tiles.map(\.members.count), maxLength: maxLength)
+        let animate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        // Cranes that left the branch (brought back, window closed, or
+        // pushed into "+N") fold away where they stood. They're drawn apart
+        // from the live tiles, so the rest can close up around them.
+        let ids = Set(tiles.prefix(layout.tiles.count).map(\.id))
+        let leaving = zip(model.shownTiles, model.layout.tiles)
+            .filter { !ids.contains($0.0.id) }
+            .map { PerchModel.Departure(tile: $0.0, geometry: $0.1.shifted(by: model.originX),
+                                        originX: model.originX, length: model.layout.length) }
+        // (With Reduce Motion the rest jump straight into place, so a
+        // leaving crane just goes, rather than fading under its neighbour.)
+        if animate, !leaving.isEmpty {
+            model.departures += leaving
+            let gone = Set(leaving.map(\.id))
+            // Kept until the branch has closed up too, so the panel isn't
+            // hidden while the last of it is still sliding away.
+            let done = max(Self.foldOut, Self.closeUpDelay + Self.branchMove) + 0.05
+            DispatchQueue.main.asyncAfter(deadline: .now() + done) { [weak self] in
+                guard let self else { return }
+                model.departures.removeAll { gone.contains($0.id) }
+                if model.tiles.isEmpty && model.departures.isEmpty { hideNow() }
+            }
+        }
+
+        if tiles.isEmpty && model.departures.isEmpty {
+            hideNow()
+            return
+        }
+
+        // A fixed width while there's anything to show, so the branch can
+        // grow and shrink without the window moving.
+        let width = max(maxLength, layout.length)
+        let visible = screen.visibleFrame
+        let frame = NSRect(x: visible.maxX - width, y: visible.maxY - PerchLayout.panelHeight,
+                           width: width, height: PerchLayout.panelHeight)
+        if model.width != width || panel.frame != frame || !panel.isVisible {
+            model.width = width
+            panel.setFrame(frame, display: true)
+        }
+        let apply = { [model] in
+            model.content = PerchModel.Content(tiles: tiles, layout: layout)
+        }
+        // Same cranes in the same places (a title changed, or the store
+        // published twice): nothing to animate, and an animation already
+        // running is left alone.
+        let unchanged = layout == model.layout && tiles.map(\.id) == model.tiles.map(\.id)
+        if unchanged {
+            apply()
+        } else if animate {
+            // (From nothing, the branch slides in from the screen edge.)
+            withAnimation(.easeInOut(duration: Self.branchMove)
+                .delay(leaving.isEmpty ? 0 : Self.closeUpDelay), apply)
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction, apply)
+        }
         if let hovered = model.hovered, !model.shownTiles.contains(where: { $0.id == hovered }) {
             model.hovered = nil
         }
-
-        let visible = screen.visibleFrame
-        let frame = NSRect(x: visible.maxX - layout.length, y: visible.maxY - PerchLayout.panelHeight,
-                           width: layout.length, height: PerchLayout.panelHeight)
-        panel.setFrame(frame, display: true)
         panel.orderFrontRegardless()
         // The tiles moved, or the hovered window's title changed.
         updateLabel()
     }
 
+    private func hideNow() {
+        model.content = PerchModel.Content()
+        model.departures = []
+        model.hovered = nil
+        label.hide()
+        panel.orderOut(nil)
+    }
+
     /// A rect in the panel's space (top-left origin) on screen.
     private func screenRect(_ rect: CGRect) -> NSRect {
-        NSRect(x: panel.frame.minX + rect.minX, y: panel.frame.maxY - rect.maxY,
+        NSRect(x: panel.frame.minX + model.originX + rect.minX, y: panel.frame.maxY - rect.maxY,
                width: rect.width, height: rect.height)
     }
 
@@ -164,7 +256,7 @@ final class PerchPanelController {
             let title = tile.members.map(\.title).joined(separator: " + ")
             let item = NSMenuItem(title: "Bring Back \u{201C}\(title)\u{201D}", action: #selector(MenuTarget.fire(_:)),
                                   keyEquivalent: "")
-            item.image = tile.members.first.map { Self.menuIcon($0.icon) }
+            item.image = tile.icons.first.map(Self.menuIcon)
             item.representedObject = MenuTarget.Action { [weak self] in self?.restore(tile.id, windowID: nil) }
             item.target = MenuTarget.shared
             menu.addItem(item)
@@ -176,7 +268,7 @@ final class PerchPanelController {
         menu.addItem(all)
 
         let y = hosting.isFlipped ? tag.maxY + 4 : hosting.bounds.height - tag.maxY - 4
-        menu.popUp(positioning: nil, at: NSPoint(x: tag.minX, y: y), in: hosting)
+        menu.popUp(positioning: nil, at: NSPoint(x: model.originX + tag.minX, y: y), in: hosting)
     }
 
     private static func menuIcon(_ icon: NSImage) -> NSImage {
@@ -209,12 +301,40 @@ final class PerchModel: ObservableObject {
         /// One member, or two for a pair (left first).
         let members: [SwitcherItem.Member]
         let focusID: CGWindowID
+        /// The members' app icons, the same objects from one reload to the next.
+        let icons: [NSImage]
+    }
+
+    /// A crane folding away after its window came back, drawn where it
+    /// stood until it's gone.
+    struct Departure: Identifiable {
+        let id = UUID()
+        let tile: Tile
+        /// Where it stood, in the panel's space.
+        let geometry: PerchLayout.Tile
+        /// Where the branch's tip end was, and how long it was, back then.
+        let originX: CGFloat
+        let length: CGFloat
     }
 
     /// Every parked item, newest first.
-    @Published var tiles: [Tile] = []
-    @Published var layout = PerchLayout.Result(length: 0, tiles: [], overflow: 0, overflowTag: nil)
+    var tiles: [Tile] { content.tiles }
+    var layout: PerchLayout.Result { content.layout }
+    /// The tiles and where they go, changed together: a view update between
+    /// the two would pair the new tiles with the old places, and animate
+    /// from there.
+    @Published var content = Content()
+
+    struct Content {
+        var tiles: [Tile] = []
+        var layout = PerchLayout.Result(length: 0, tiles: [], overflow: 0, overflowTag: nil)
+    }
+    @Published var departures: [Departure] = []
     @Published var hovered: PerchItem.ID?
+    /// The panel's width. The branch's cut end is at the right edge.
+    @Published var width: CGFloat = 0
+    /// Where `layout`'s x = 0 is in the panel.
+    var originX: CGFloat { width - layout.length }
     var onRestore: ((PerchItem.ID, CGWindowID?) -> Void)?
     var onRestoreAll: (() -> Void)?
     var onHover: ((PerchItem.ID?) -> Void)?
@@ -244,22 +364,33 @@ struct PerchRow: View {
     var body: some View {
         let layout = model.layout
         let dark = colorScheme == .dark
+        let origin = model.originX
         let shown = Array(model.shownTiles)
         let tiles = Array(zip(shown, layout.tiles).enumerated())
         ZStack(alignment: .topLeading) {
-            // Strings first, so they come out from behind the wood.
-            Strings(layout: layout, dark: dark)
             BranchView(length: layout.length)
-                .frame(width: layout.length, height: BranchArt.height)
+                .frame(width: model.width, height: BranchArt.height)
                 .offset(y: PerchLayout.artTop)
+            // Everything is placed in the panel's space, so a crane that
+            // stays put while the branch changes has nothing to animate.
+            ForEach(model.departures) { departure in
+                PerchBirds(tile: departure.tile, geometry: departure.geometry,
+                           branch: (departure.originX, departure.length),
+                           isHovered: false, leaving: true, dark: dark)
+                    .transition(.identity)
+            }
             ForEach(tiles, id: \.element.0.id) { _, pair in
-                PerchBirds(tile: pair.0, geometry: pair.1, isHovered: model.hovered == pair.0.id)
+                PerchBirds(tile: pair.0, geometry: pair.1.shifted(by: origin), branch: (origin, layout.length),
+                           isHovered: model.hovered == pair.0.id, leaving: false, dark: dark)
+                    .transition(.identity)
             }
             if let tag = layout.overflowTag {
-                OverflowTag(count: layout.overflow, rect: tag, model: model)
+                OverflowTag(count: layout.overflow, rect: tag.offsetBy(dx: origin, dy: 0),
+                            branch: (origin, layout.length), dark: dark, model: model)
+                    .transition(.opacity)
             }
         }
-        .frame(width: layout.length, height: PerchLayout.panelHeight, alignment: .topLeading)
+        .frame(width: model.width, height: PerchLayout.panelHeight, alignment: .topLeading)
         // One soft shadow under the whole perch keeps it readable over any
         // wallpaper or window.
         .compositingGroup()
@@ -268,55 +399,44 @@ struct PerchRow: View {
         .overlay {
             ZStack {
                 ForEach(tiles, id: \.element.0.id) { _, pair in
-                    PerchHitArea(tile: pair.0, geometry: pair.1, model: model)
+                    PerchHitArea(tile: pair.0, geometry: pair.1.shifted(by: origin), model: model)
+                        .transition(.identity)
                 }
             }
-            .frame(width: layout.length, height: PerchLayout.panelHeight)
+            .frame(width: model.width, height: PerchLayout.panelHeight)
         }
     }
-}
 
-/// The strings the app tags hang from.
-private struct Strings: View {
-    let layout: PerchLayout.Result
-    let dark: Bool
-
-    var body: some View {
+    /// The colour of the strings the app tags hang from.
+    static func stringColor(dark: Bool) -> Color {
         let wood = BranchArt.baseColor(.wood, dark: dark)
-        let color = CraneView.color(CraneView.shaded(wood, -0.35)).opacity(0.9)
-        Canvas { context, _ in
-            var path = Path()
-            for tile in layout.tiles {
-                for bird in tile.birds {
-                    path.move(to: bird.stringTop)
-                    path.addLine(to: CGPoint(x: bird.stringTop.x, y: bird.badge.minY + 1))
-                }
-            }
-            if let tag = layout.overflowTag {
-                let top = PerchLayout.artTop + BranchArt.perchY(at: tag.midX, length: layout.length) + 2
-                path.move(to: CGPoint(x: tag.midX, y: top))
-                path.addLine(to: CGPoint(x: tag.midX, y: tag.minY + 1))
-            }
-            context.stroke(path, with: .color(color), lineWidth: 0.75)
-        }
-        .frame(width: layout.length, height: PerchLayout.panelHeight)
-        .allowsHitTesting(false)
+        return CraneView.color(CraneView.shaded(wood, -0.35)).opacity(0.9)
     }
 }
 
 /// The paper branch, drawn from `BranchArt`'s facets the same way the crane
-/// is: fill, seal stroke, faint crease.
-struct BranchView: View {
-    let length: CGFloat
+/// is: fill, seal stroke, faint crease. Its cut end is at the view's right
+/// edge. The length animates, so the branch grows and shrinks smoothly.
+struct BranchView: View, Animatable {
+    var length: CGFloat
+
+    var animatableData: CGFloat {
+        get { length }
+        set { length = newValue }
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let dark = colorScheme == .dark
-        let facets = BranchArt.facets(length: length)
+        // A very short branch (sliding in or out) is the shortest good one,
+        // partly past the screen edge.
+        let drawn = max(length, BranchArt.minimumLength)
+        let facets = length > 0.5 ? BranchArt.facets(length: drawn) : []
         let pixel = 1 / max(1, displayScale)
-        Canvas { context, _ in
+        Canvas { context, size in
+            context.translateBy(x: size.width - length, y: 0)
             var darkest: [BranchFacet.Kind: Double] = [:]
             for facet in facets { darkest[facet.kind] = min(darkest[facet.kind] ?? 0, facet.shade) }
             let seal = StrokeStyle(lineWidth: 0.5 * pixel, lineJoin: .round)
@@ -339,33 +459,97 @@ struct BranchView: View {
     }
 }
 
-/// A tile's cranes and app tags, as drawn. Clicks go to `PerchHitArea`.
+/// A tile's cranes and app tags, as drawn. Clicks go to `PerchHitArea`. A new tile folds its cranes up as it appears; a
+/// leaving one unfolds them and fades.
 private struct PerchBirds: View {
     let tile: PerchModel.Tile
+    /// In the panel's space.
     let geometry: PerchLayout.Tile
+    /// Where the branch's tip is in the panel, and its length, for where
+    /// the strings come out of it.
+    let branch: Branch
     let isHovered: Bool
+    let leaving: Bool
+    let dark: Bool
 
+    typealias Branch = (originX: CGFloat, length: CGFloat)
+
+    @State private var fold: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(tile: PerchModel.Tile, geometry: PerchLayout.Tile, branch: Branch, isHovered: Bool,
+         leaving: Bool, dark: Bool) {
+        self.tile = tile
+        self.geometry = geometry
+        self.branch = branch
+        self.isHovered = isHovered
+        self.leaving = leaving
+        self.dark = dark
+        _fold = State(initialValue: leaving ? 1 : 0)
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ForEach(Array(zip(tile.members, geometry.birds).enumerated()), id: \.offset) { _, pair in
-                let (member, bird) = pair
-                Image(nsImage: member.icon)
-                    .resizable()
-                    .interpolation(.high)
-                    // macOS icons carry a margin; this makes the visible
-                    // icon about the tag's size.
-                    .frame(width: bird.badge.width * 1.2, height: bird.badge.height * 1.2)
-                    .offset(x: bird.badge.minX - bird.badge.width * 0.1, y: bird.badge.minY - bird.badge.height * 0.1)
-                CraneView(tint: member.craneTint)
-                    .frame(width: bird.frame.width, height: bird.frame.height)
-                    // Hovered: the crane hops up a little.
-                    .offset(x: bird.frame.minX, y: bird.frame.minY - (isHovered && !reduceMotion ? 2 : 0))
+            ForEach(Array(zip(tile.members, geometry.birds).enumerated()), id: \.offset) { index, pair in
+                PerchBird(member: pair.0, icon: tile.icons[index], bird: pair.1, branch: branch, fold: fold,
+                          hop: isHovered && !reduceMotion && !leaving, reduceMotion: reduceMotion, dark: dark)
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
         .allowsHitTesting(false)
+        .onAppear {
+            let animation: Animation = leaving
+                ? .linear(duration: PerchPanelController.foldOut)
+                : .linear(duration: PerchPanelController.foldIn).delay(PerchPanelController.foldInDelay)
+            withAnimation(animation) { fold = leaving ? 0 : 1 }
+        }
+    }
+}
+
+/// One crane, its string and its app tag, at fold progress `fold`.
+private struct PerchBird: View, Animatable {
+    let member: SwitcherItem.Member
+    let icon: NSImage
+    /// In the panel's space.
+    let bird: PerchLayout.Bird
+    let branch: PerchBirds.Branch
+    var fold: Double
+    let hop: Bool
+    let reduceMotion: Bool
+    let dark: Bool
+
+    var animatableData: Double {
+        get { fold }
+        set { fold = newValue }
+    }
+
+    /// Room around the crane for parts that swing outside its box mid-fold.
+    private static let overdraw: CGFloat = 0.25
+
+    var body: some View {
+        let tag = CraneFold.tag(fold, reduceMotion: reduceMotion)
+        let badge = bird.badge.offsetBy(dx: 0, dy: -tag.lift)
+        let stringX = bird.stringTop.x
+        let stringTop = PerchLayout.artTop - 0.5
+            + BranchArt.undersideY(at: stringX - branch.originX, length: branch.length)
+        let size = bird.frame.width
+        let pad = size * Self.overdraw
+        ZStack(alignment: .topLeading) {
+            HangingString(x: stringX, top: stringTop, bottom: badge.minY + 1, dark: dark)
+                .opacity(tag.opacity)
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                // macOS icons carry a margin; this makes the visible icon
+                // about the tag's size.
+                .frame(width: badge.width * 1.2, height: badge.height * 1.2)
+                .offset(x: badge.minX - badge.width * 0.1, y: badge.minY - badge.height * 0.1)
+                .opacity(tag.opacity)
+            CraneView(tint: member.craneTint, fold: fold, reduceMotion: reduceMotion, overdraw: Self.overdraw)
+                .frame(width: size + 2 * pad, height: size + 2 * pad)
+                // Hovered: the crane hops up a little.
+                .offset(x: bird.frame.minX - pad, y: bird.frame.minY - pad - (hop ? 2 : 0))
+        }
     }
 }
 
@@ -374,6 +558,7 @@ private struct PerchBirds: View {
 /// below, so this is filled at the lowest alpha there is (1/255).
 private struct PerchHitArea: View {
     let tile: PerchModel.Tile
+    /// In the panel's space.
     let geometry: PerchLayout.Tile
     let model: PerchModel
 
@@ -408,14 +593,47 @@ private struct PerchHitArea: View {
     }
 }
 
+/// A string an app tag hangs from. A thin rectangle placed by frame and
+/// offset (which animate) rather than a path (which doesn't), so it moves
+/// along with its crane.
+private struct HangingString: View {
+    let x: CGFloat
+    let top: CGFloat
+    let bottom: CGFloat
+    let dark: Bool
+
+    private static let width: CGFloat = 0.75
+
+    var body: some View {
+        Rectangle()
+            .fill(PerchRow.stringColor(dark: dark))
+            .frame(width: Self.width, height: max(0, bottom - top))
+            .offset(x: x - Self.width / 2, y: top)
+    }
+}
+
 /// "+N": the cranes that don't fit. Click for a menu of them.
 private struct OverflowTag: View {
     let count: Int
+    /// In the panel's space.
     let rect: CGRect
+    /// Where the branch's tip is in the panel, and its length.
+    let branch: PerchBirds.Branch
+    let dark: Bool
     let model: PerchModel
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+        let stringTop = PerchLayout.artTop - 0.5
+            + BranchArt.undersideY(at: rect.midX - branch.originX, length: branch.length)
+        ZStack(alignment: .topLeading) {
+            HangingString(x: rect.midX, top: stringTop, bottom: rect.minY + 1, dark: dark)
+                .allowsHitTesting(false)
+            label(shape)
+        }
+    }
+
+    private func label(_ shape: RoundedRectangle) -> some View {
         Text("+\(count)")
             .font(.system(size: 9, weight: .semibold, design: .rounded))
             .monospacedDigit()

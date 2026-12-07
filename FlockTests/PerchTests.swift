@@ -208,6 +208,16 @@ final class ParkKeyTests: XCTestCase {
 }
 
 final class PerchLayoutTests: XCTestCase {
+    func testStringsHangFromUnderTheWoodToTheirTags() {
+        let result = PerchLayout.layout(birds: [1, 2, 1, 1], maxLength: 560)
+        for bird in result.tiles.flatMap(\.birds) {
+            let x = bird.stringTop.x
+            let under = BranchArt.undersideY(at: x, length: result.length)
+            XCTAssertGreaterThan(under, BranchArt.perchY(at: x, length: result.length))
+            XCTAssertLessThan(PerchLayout.artTop + under, bird.badge.minY)
+        }
+    }
+
     func testOneCraneStandsOnTheBranch() {
         let result = PerchLayout.layout(birds: [1], maxLength: 560)
         XCTAssertEqual(result.tiles.count, 1)

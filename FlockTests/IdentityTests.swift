@@ -275,3 +275,65 @@ final class CraneArtTests: XCTestCase {
         XCTAssertEqual(CraneArt.displayTint(r: 0.9, g: 0.85, b: 0.95, darkBackground: true).r, 0.9, accuracy: 0.0001)
     }
 }
+
+final class CraneFoldTests: XCTestCase {
+    private let steps = (0...100).map { Double($0) / 100 }
+
+    func testTheFinishedFoldIsTheCraneArt() {
+        let pose = CraneFold.pose(1)
+        XCTAssertEqual(pose.opacity, 1)
+        XCTAssertEqual(pose.facets.count, CraneArt.facets.count)
+        for (a, b) in zip(pose.facets, CraneArt.facets) {
+            XCTAssertEqual(a.points, b.points)
+            XCTAssertEqual(a.shade, b.shade)
+        }
+    }
+
+    func testTheGroupsMatchTheArt() {
+        // CraneFold names facets by index; the art must still have 14, in group order.
+        XCTAssertEqual(CraneArt.facets.count, 14)
+        XCTAssertEqual(CraneFold.frontWing.upperBound, CraneArt.facets.count - 1)
+    }
+
+    func testItStartsInvisibleAndFadesInSteadily() {
+        XCTAssertEqual(CraneFold.pose(0).opacity, 0)
+        XCTAssertEqual(CraneFold.tag(0).opacity, 0)
+        XCTAssertEqual(CraneFold.tag(1).opacity, 1)
+        XCTAssertEqual(CraneFold.tag(1).lift, 0)
+        var last = -1.0
+        for t in steps {
+            let opacity = CraneFold.pose(t).opacity
+            XCTAssertGreaterThanOrEqual(opacity, last)
+            last = opacity
+        }
+    }
+
+    func testEveryFrameStaysInTheOverdrawBox() {
+        // PerchBird leaves a quarter of the crane's size around it.
+        for t in steps {
+            for facet in CraneFold.pose(t).facets {
+                XCTAssertTrue((-1...1).contains(facet.shade))
+                for p in facet.points {
+                    XCTAssertTrue((-25...125).contains(p.x) && (-25...125).contains(p.y), "\(p) at t=\(t)")
+                }
+            }
+        }
+    }
+
+    func testNothingJumpsBetweenFrames() {
+        for (t0, t1) in zip(steps, steps.dropFirst()) {
+            for (a, b) in zip(CraneFold.pose(t0).facets, CraneFold.pose(t1).facets) {
+                for (p, q) in zip(a.points, b.points) {
+                    XCTAssertLessThan(hypot(p.x - q.x, p.y - q.y), 4, "jump at t=\(t1)")
+                }
+            }
+        }
+    }
+
+    func testReducedMotionOnlyFades() {
+        let pose = CraneFold.pose(0.4, reduceMotion: true)
+        XCTAssertEqual(pose.opacity, 0.4, accuracy: 0.0001)
+        XCTAssertEqual(pose.facets.map(\.points), CraneArt.facets.map(\.points))
+        XCTAssertEqual(CraneFold.tag(0.4, reduceMotion: true).lift, 0)
+    }
+}

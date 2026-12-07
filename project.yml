@@ -53,6 +53,7 @@ targets:
       - Flock/Identity/WindowTitle.swift
       - Flock/Identity/IconTint.swift
       - Flock/Crane/CraneArt.swift
+      - Flock/Crane/CraneFold.swift
       - Flock/Perch/ParkGeometry.swift
       - Flock/Perch/BranchArt.swift
       - Flock/Perch/PerchLayout.swift

@@ -40,6 +40,14 @@ enum PerchLayout {
         /// What a click or hover on this tile covers.
         let hitRect: CGRect
         let birds: [Bird]
+
+        /// The same tile, `dx` further right.
+        func shifted(by dx: CGFloat) -> Tile {
+            Tile(hitRect: hitRect.offsetBy(dx: dx, dy: 0), birds: birds.map {
+                Bird(frame: $0.frame.offsetBy(dx: dx, dy: 0), badge: $0.badge.offsetBy(dx: dx, dy: 0),
+                     stringTop: CGPoint(x: $0.stringTop.x + dx, y: $0.stringTop.y))
+            })
+        }
     }
 
     struct Result: Equatable {

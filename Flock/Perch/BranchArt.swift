@@ -159,6 +159,15 @@ enum BranchArt {
         sample(nodes(length), x) { c, h in c - h } + perchSink
     }
 
+    /// The y of the branch's underside at x, where a hanging string comes out.
+    static func undersideY(at x: CGFloat, length: CGFloat) -> CGFloat {
+        sample(nodes(length), x) { c, h in c + h }
+    }
+
+    /// The shortest branch `facets(length:)` draws well. A shorter one (while
+    /// it grows in or slides away) is this one, partly off the screen edge.
+    static let minimumLength: CGFloat = 60
+
     /// Base colours (sRGB 0...1) for wood and leaves, in light and dark appearance.
     static func baseColor(_ kind: BranchFacet.Kind, dark: Bool) -> (r: Double, g: Double, b: Double) {
         switch (kind, dark) {

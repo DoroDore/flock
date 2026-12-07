@@ -8,8 +8,15 @@ import SwiftUI
 /// anti-aliasing seams, then given a faint crease line. The tint first goes
 /// through `displayTint`, so very pale or very dark colours stay visible on
 /// the panel's background.
+///
+/// `fold` below 1 draws the crane partway through folding itself up (see
+/// `CraneFold`). `overdraw` leaves room around the art, as a fraction of its
+/// size on each side, for the parts that swing outside its box mid-fold.
 struct CraneView: View {
     let tint: NSColor
+    var fold: Double = 1
+    var reduceMotion = false
+    var overdraw: CGFloat = 0
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
@@ -19,15 +26,18 @@ struct CraneView: View {
         let base = Self.components(of: tint, dark: isDark)
         let shown = CraneArt.displayTint(r: base.r, g: base.g, b: base.b, darkBackground: isDark)
         let pixel = 1 / max(1, displayScale)
+        let pose = CraneFold.pose(fold, reduceMotion: reduceMotion)
         Canvas { context, size in
-            let scale = min(size.width, size.height) / 100
+            let side = min(size.width, size.height)
+            let scale = side / (1 + 2 * overdraw) / 100
+            let inset = side * overdraw / (1 + 2 * overdraw)
             let darkest = CraneArt.facets.map(\.shade).min() ?? 0
             let crease = Self.color(Self.shaded(shown, darkest)).opacity(CraneArt.strokeOpacity)
             let style = StrokeStyle(lineWidth: 0.5 * pixel, lineJoin: .round)
             let creaseStyle = StrokeStyle(lineWidth: pixel, lineJoin: .round)
-            for facet in CraneArt.facets {
+            for facet in pose.facets {
                 var path = Path()
-                path.addLines(facet.points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) })
+                path.addLines(facet.points.map { CGPoint(x: inset + $0.x * scale, y: inset + $0.y * scale) })
                 path.closeSubpath()
                 let fill = Self.color(Self.shaded(shown, facet.shade))
                 context.fill(path, with: .color(fill))
@@ -37,6 +47,7 @@ struct CraneView: View {
                 }
             }
         }
+        .opacity(pose.opacity)
         .accessibilityHidden(true)
     }
 
