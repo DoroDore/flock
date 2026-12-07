@@ -1,6 +1,14 @@
 import AppKit
 import ApplicationServices
 
+// SkyLight, read-only: which Spaces windows are on. Public API can't tell a
+// window on another desktop from an app's invisible helper windows. AltTab
+// and yabai use these too; neither needs SIP turned off.
+@_silgen_name("CGSMainConnectionID")
+private func CGSMainConnectionID() -> Int32
+@_silgen_name("CGSCopySpacesForWindows")
+private func CGSCopySpacesForWindows(_ connection: Int32, _ mask: Int32, _ windows: CFArray) -> Unmanaged<CFArray>?
+
 /// Parks windows on the perch and brings them back.
 ///
 /// Parking tucks a window into a bottom corner of its display (see
@@ -9,6 +17,11 @@ import ApplicationServices
 /// Every parked window's old frame is saved (`PerchStore`), so nothing is
 /// stranded: Flock restores them all on quit, and on the next launch after
 /// a crash.
+///
+/// An app whose windows are all parked is also hidden, as with Cmd-H. A
+/// window in a corner is still on the desktop, so Mission Control would
+/// make room for it, shrinking everything else; a hidden app's windows
+/// aren't shown there. Bringing a window back unhides its app.
 ///
 /// A parked window also comes back by itself when you:
 /// - focus it some other way (Cmd-Tab, the Dock, the Window menu);
@@ -32,12 +45,20 @@ final class Parker {
     /// After displays change, macOS may shove off-screen windows back into
     /// view. For this long, that re-parks them instead of unparking them.
     private static let screenChangeGrace: TimeInterval = 3.0
+    /// When an app Flock hid is unhidden, macOS pulls its parked windows
+    /// back into view. For this long afterwards, that's handled as such
+    /// (see `windowMoved`) rather than as you dragging them out.
+    private static let unhideGrace: TimeInterval = 1.0
 
     let store: PerchStore
     private let tracker: WindowTracker
     private var parkedAt: [CGWindowID: Date] = [:]
     private var lastScreenChange = Date.distantPast
     private var lastIncidental = Date.distantPast
+    /// Apps Flock hid because all their windows were parked.
+    private var hiddenByFlock: Set<pid_t> = []
+    /// Apps Flock is unhiding itself, to bring one window back.
+    private var unhidingForRestore: Set<pid_t> = []
     private var tokens: [(NotificationCenter, NSObjectProtocol)] = []
 
     init(store: PerchStore, tracker: WindowTracker) {
@@ -68,12 +89,23 @@ final class Parker {
             }
         }
 
-        observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { parker in
+        observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { parker, _ in
             parker.screensChanged()
         }
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didHideApplicationNotification] {
-            observe(workspace, name) { parker in parker.lastIncidental = Date() }
+            observe(workspace, name) { parker, _ in parker.lastIncidental = Date() }
+        }
+        observe(workspace, NSWorkspace.didUnhideApplicationNotification) { parker, note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            // Its windows' moves can come before or after this; give them
+            // a moment either way.
+            let pid = app.processIdentifier
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.unhideGrace) { [weak parker] in
+                guard let parker, NSRunningApplication(processIdentifier: pid)?.isHidden != true else { return }
+                parker.hiddenByFlock.remove(pid)
+                parker.unhidingForRestore.remove(pid)
+            }
         }
     }
 
@@ -83,10 +115,10 @@ final class Parker {
     }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name,
-                         _ handler: @escaping @MainActor (Parker) -> Void) {
-        let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                         _ handler: @escaping @MainActor (Parker, Notification) -> Void) {
+        let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
-                if let self { handler(self) }
+                if let self { handler(self, note) }
             }
         }
         tokens.append((center, token))
@@ -97,6 +129,31 @@ final class Parker {
     private static func isRunning(_ parked: ParkedWindow) -> Bool {
         guard let app = NSRunningApplication(processIdentifier: parked.pid), !app.isTerminated else { return false }
         return app.bundleIdentifier == parked.bundleID
+    }
+
+    /// Every app's ordinary windows on any Space (normal level, a real
+    /// size, on a desktop), by owner. Catches windows the tracker hasn't
+    /// seen, and leaves out the invisible helper windows most apps keep,
+    /// which aren't on any Space. Nil if SkyLight won't say.
+    private static func windowsOnSpacesByOwner() -> [pid_t: [CGWindowID]]? {
+        guard let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let connection = CGSMainConnectionID()
+        var owners: [pid_t: [CGWindowID]] = [:]
+        for entry in info {
+            guard let id = entry[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
+                  entry[kCGWindowLayer as String] as? Int == 0,
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = entry[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  rect.width >= 100, rect.height >= 100 else { continue }
+            guard let spaces = CGSCopySpacesForWindows(connection, 7, [id] as CFArray)?
+                .takeRetainedValue() as? [Any] else { return nil }
+            if !spaces.isEmpty { owners[pid, default: []].append(id) }
+        }
+        return owners
     }
 
     /// Every window on every Space, with its owner's process ID.
@@ -163,7 +220,29 @@ final class Parker {
         let focusID = parked.contains { $0.windowID == id } ? id : parked[0].windowID
         store.replace(PerchItem(id: provisional.id, windows: parked, focusID: focusID))
         Log.perch.notice("parked \(members.map(\.label).joined(separator: " + "), privacy: .public)")
+        hideAppsWithEverythingParked(Set(parked.map(\.pid)))
         focusNext(skipping: Set(parked.map(\.windowID)))
+    }
+
+    /// Hides each of these apps whose windows are now all parked. Not
+    /// Finder: it's the desktop, and focus falls back to it.
+    ///
+    /// "All" means every window the app has on any Space, not just the ones
+    /// Flock tracks (apps only report the current Space's), so a window on
+    /// another desktop never vanishes with it.
+    private func hideAppsWithEverythingParked(_ pids: Set<pid_t>) {
+        let everywhere = Self.windowsOnSpacesByOwner()
+        for pid in pids {
+            let windows = everywhere.map { $0[pid] ?? [] }
+                ?? tracker.windows.values.filter { $0.pid == pid }.map(\.id)
+            guard !windows.isEmpty, windows.allSatisfy({ store.isParked($0) }),
+                  let app = NSRunningApplication(processIdentifier: pid), !app.isHidden,
+                  app.bundleIdentifier != "com.apple.finder" else { continue }
+            Log.perch.info("hiding \(app.localizedName ?? "app", privacy: .public): all its windows are parked")
+            // (hide() can report false and hide anyway: it's asynchronous.)
+            app.hide()
+            hiddenByFlock.insert(pid)
+        }
     }
 
     private static func record(_ window: TrackedWindow, _ method: ParkMethod) -> ParkedWindow {
@@ -282,6 +361,12 @@ final class Parker {
         case .minimize:
             guard window.element.set(kAXMinimizedAttribute, kCFBooleanFalse) == .success else { return nil }
         }
+        // Hidden because all its windows were parked: show it again, now
+        // that this one is back in place.
+        if let app = NSRunningApplication(processIdentifier: window.pid), app.isHidden {
+            unhidingForRestore.insert(window.pid)
+            app.unhide()
+        }
         parkedAt[parked.windowID] = nil
         return tracker.refresh(window.id)
     }
@@ -347,6 +432,22 @@ final class Parker {
         if Date().timeIntervalSince(lastScreenChange) < Self.screenChangeGrace {
             // macOS moved it into view because the displays changed.
             repark(window, displays: displays)
+        } else if hiddenByFlock.contains(window.pid) {
+            // An app Flock hid was unhidden (nothing else moves a hidden
+            // app's windows), and macOS pulled every one of its parked
+            // windows into view. If you switched to the app, the window you
+            // went to (or its only parked one) comes back where it was. Any
+            // others, or all of them when Flock unhid it to bring back one
+            // window, go back to the corner.
+            let parkedHere = store.items.flatMap(\.windows).filter { $0.pid == window.pid }.count
+            let focused = AXElement.application(pid: window.pid).focusedWindow?.windowID == window.id
+            if !unhidingForRestore.contains(window.pid), focused || parkedHere == 1 {
+                Log.perch.notice("\(window.label, privacy: .public) came into view as its app unhid; restoring")
+                restore(windowID: window.id)
+            } else {
+                Log.perch.info("\(window.label, privacy: .public) pulled into view as its app unhid; re-parking")
+                repark(window, displays: displays)
+            }
         } else {
             // You dragged it back (or used Mission Control): it's unparked
             // where you put it.

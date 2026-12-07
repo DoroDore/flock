@@ -270,3 +270,52 @@ final class ParkKeyClashTests: XCTestCase {
         XCTAssertNotEqual(action, .park)
     }
 }
+
+final class PaperFlightPathTests: XCTestCase {
+    private let window = CGRect(x: 200, y: 300, width: 900, height: 600)
+    private let crane = CGRect(x: 1600, y: 35, width: 30, height: 30)
+
+    func testItStartsAsTheWindow() {
+        let f = PaperFlightPath.frame(at: 0, from: window, to: crane)
+        XCTAssertEqual(f.center.x, window.midX, accuracy: 0.01)
+        XCTAssertEqual(f.center.y, window.midY, accuracy: 0.01)
+        XCTAssertEqual(f.size.width, window.width, accuracy: 0.01)
+        XCTAssertEqual(f.size.height, window.height, accuracy: 0.01)
+        XCTAssertEqual(f.rotation, 0)
+        XCTAssertEqual(f.fold, 0)
+        XCTAssertEqual(f.opacity, 0)
+        XCTAssertEqual(f.iconOpacity, 1)
+    }
+
+    func testItEndsAsASmallDiamondOnTheCraneAndFadesOut() {
+        let f = PaperFlightPath.frame(at: 1, from: window, to: crane)
+        XCTAssertEqual(f.center.x, crane.minX + crane.width * PaperFlightPath.endCenter.x, accuracy: 0.01)
+        XCTAssertEqual(f.center.y, crane.minY + crane.height * PaperFlightPath.endCenter.y, accuracy: 0.01)
+        XCTAssertEqual(f.size.width, crane.width * PaperFlightPath.endScale, accuracy: 0.01)
+        XCTAssertEqual(f.size.height, f.size.width, accuracy: 0.01)
+        XCTAssertEqual(f.rotation, 45, accuracy: 0.01)
+        XCTAssertEqual(f.opacity, 0, accuracy: 0.0001)
+        XCTAssertEqual(f.iconOpacity, 0, accuracy: 0.0001)
+    }
+
+    func testItShowsMidFlightAndShrinksSteadily() {
+        var lastWidth = CGFloat.infinity
+        for i in 0...100 {
+            let f = PaperFlightPath.frame(at: Double(i) / 100, from: window, to: crane)
+            XCTAssertLessThanOrEqual(f.size.width, lastWidth + 0.001)
+            lastWidth = f.size.width
+            XCTAssertTrue((0...1).contains(f.opacity) && (0...1).contains(f.fold) && (0...1).contains(f.paleness))
+        }
+        XCTAssertGreaterThan(PaperFlightPath.frame(at: 0.5, from: window, to: crane).opacity, 0.9)
+    }
+
+    func testTheArcNeverRisesAboveTheCrane() {
+        let top = CGRect(x: 0, y: 33, width: 865, height: 992)
+        for from in [window, top] {
+            for i in 0...100 {
+                let f = PaperFlightPath.frame(at: Double(i) / 100, from: from, to: crane)
+                XCTAssertGreaterThanOrEqual(f.center.y, crane.minY, "over the menu bar at \(i)")
+            }
+        }
+    }
+}

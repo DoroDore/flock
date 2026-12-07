@@ -34,17 +34,26 @@ final class PerchPanelController {
     /// SwiftUI crossfades an image that changes mid-animation, which would
     /// leave a fading copy behind a sliding crane.
     private var icons: [pid_t: NSImage] = [:]
+    private let flights = PaperFlightController()
+    /// Every item seen so far, to tell a window that was just parked from
+    /// one already on the perch (or left from the last run).
+    private var knownItems: Set<PerchItem.ID>?
 
-    // Timings, in seconds, about 0.4 in all. Parking: the branch grows, and
-    // the crane folds up once the tip is nearly there. Coming back: the
-    // crane unfolds, and the branch starts closing up just before it's gone.
+    // Timings, in seconds. Parking: the window turns into a sheet of paper
+    // that flies to the branch as the branch grows to make room, and the
+    // crane folds up as it lands. Coming back: the crane unfolds and the
+    // paper flies back out to the window, and the branch closes up.
     static var foldIn: Double { 0.32 * slowMotion }
     static var foldInDelay: Double { 0.08 * slowMotion }
     static var foldOut: Double { 0.24 * slowMotion }
+    private static var flightIn: Double { 0.45 * slowMotion }
+    private static var flightOut: Double { 0.38 * slowMotion }
+    /// When a crane folds up under paper flying in: as it's about to land.
+    private static var foldUnderFlight: Double { 0.3 * slowMotion }
     private static var branchMove: Double { 0.22 * slowMotion }
     private static var closeUpDelay: Double { 0.14 * slowMotion }
 
-    private static let slowMotion: Double = {
+    static let slowMotion: Double = {
         #if DEBUG
         // `-debugPerchSlowMotion 10` to watch the folds frame by frame.
         let factor = UserDefaults.standard.double(forKey: "debugPerchSlowMotion")
@@ -105,6 +114,7 @@ final class PerchPanelController {
         if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
         screenToken = nil
         label.hide()
+        flights.cancelAll()
         panel.orderOut(nil)
     }
 
@@ -145,6 +155,15 @@ final class PerchPanelController {
             : PerchLayout.layout(birds: tiles.map(\.members.count), maxLength: maxLength)
         let animate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
+        // Just parked: new items (not ones from the last run, or coming back
+        // out of "+N"). Their cranes wait for the paper to land.
+        let itemIDs = Set(store.items.map(\.id))
+        let arriving = animate
+            ? Set(tiles.prefix(layout.tiles.count).map(\.id)).subtracting(knownItems ?? itemIDs)
+            : []
+        knownItems = itemIDs
+        for id in arriving { model.foldDelays[id] = Self.foldUnderFlight }
+
         // Cranes that left the branch (brought back, window closed, or
         // pushed into "+N") fold away where they stood. They're drawn apart
         // from the live tiles, so the rest can close up around them.
@@ -156,6 +175,7 @@ final class PerchPanelController {
         // (With Reduce Motion the rest jump straight into place, so a
         // leaving crane just goes, rather than fading under its neighbour.)
         if animate, !leaving.isEmpty {
+            flyOut(leaving.filter { !itemIDs.contains($0.tile.id) })
             model.departures += leaving
             let gone = Set(leaving.map(\.id))
             // Kept until the branch has closed up too, so the panel isn't
@@ -205,8 +225,58 @@ final class PerchPanelController {
             model.hovered = nil
         }
         panel.orderFrontRegardless()
+        if !arriving.isEmpty { flyIn(arriving) }
         // The tiles moved, or the hovered window's title changed.
         updateLabel()
+    }
+
+    // MARK: Paper flights
+
+    /// Paper flies from each just-parked window to its crane.
+    private func flyIn(_ ids: Set<PerchItem.ID>) {
+        var list: [PaperFlightController.Flight] = []
+        for (tile, geometry) in zip(model.shownTiles, model.layout.tiles) where ids.contains(tile.id) {
+            guard let item = store.items.first(where: { $0.id == tile.id }) else { continue }
+            let birds = geometry.shifted(by: model.originX).birds
+            for (index, (member, bird)) in zip(tile.members, birds).enumerated() {
+                guard let window = item.windows.first(where: { $0.windowID == member.window.id })?.frame,
+                      onMainDisplay(window) else { continue }
+                list.append(.init(window: window, crane: axRect(bird.frame), tint: member.craneTint,
+                                  icon: tile.icons[index], toPerch: true, duration: Self.flightIn))
+            }
+        }
+        flights.fly(list)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.flightIn) { [weak self] in
+            for id in ids { self?.model.foldDelays[id] = nil }
+        }
+    }
+
+    /// Paper flies back out from each crane to its window, now back where it
+    /// was. (Not for a window that closed: it has nowhere to go.)
+    private func flyOut(_ departures: [PerchModel.Departure]) {
+        var list: [PaperFlightController.Flight] = []
+        for departure in departures {
+            for (index, (member, bird)) in zip(departure.tile.members, departure.geometry.birds).enumerated() {
+                // (Not `isVisible`: its app may not have finished unhiding.)
+                guard let window = tracker.windows[member.window.id], !window.isMinimized,
+                      onMainDisplay(window.frame) else { continue }
+                list.append(.init(window: window.frame, crane: axRect(bird.frame), tint: member.craneTint,
+                                  icon: departure.tile.icons[index], toPerch: false, duration: Self.flightOut))
+            }
+        }
+        flights.fly(list)
+    }
+
+    /// The paper only flies on the perch's display.
+    private func onMainDisplay(_ frame: CGRect) -> Bool {
+        guard let main = NSScreen.screens.first else { return false }
+        return CGRect(origin: .zero, size: main.frame.size).contains(CGPoint(x: frame.midX, y: frame.midY))
+    }
+
+    /// A rect in the perch panel's space, in AX space.
+    private func axRect(_ rect: CGRect) -> CGRect {
+        let top = (NSScreen.screens.first?.frame.maxY ?? 0) - panel.frame.maxY
+        return CGRect(x: panel.frame.minX + rect.minX, y: top + rect.minY, width: rect.width, height: rect.height)
     }
 
     private func hideNow() {
@@ -330,6 +400,8 @@ final class PerchModel: ObservableObject {
         var layout = PerchLayout.Result(length: 0, tiles: [], overflow: 0, overflowTag: nil)
     }
     @Published var departures: [Departure] = []
+    /// How long a new crane waits before folding up, when not the default.
+    var foldDelays: [PerchItem.ID: Double] = [:]
     @Published var hovered: PerchItem.ID?
     /// The panel's width. The branch's cut end is at the right edge.
     @Published var width: CGFloat = 0
@@ -376,12 +448,13 @@ struct PerchRow: View {
             ForEach(model.departures) { departure in
                 PerchBirds(tile: departure.tile, geometry: departure.geometry,
                            branch: (departure.originX, departure.length),
-                           isHovered: false, leaving: true, dark: dark)
+                           isHovered: false, leaving: true, dark: dark, foldDelay: 0)
                     .transition(.identity)
             }
             ForEach(tiles, id: \.element.0.id) { _, pair in
                 PerchBirds(tile: pair.0, geometry: pair.1.shifted(by: origin), branch: (origin, layout.length),
-                           isHovered: model.hovered == pair.0.id, leaving: false, dark: dark)
+                           isHovered: model.hovered == pair.0.id, leaving: false, dark: dark,
+                           foldDelay: model.foldDelays[pair.0.id] ?? PerchPanelController.foldInDelay)
                     .transition(.identity)
             }
             if let tag = layout.overflowTag {
@@ -471,6 +544,8 @@ private struct PerchBirds: View {
     let isHovered: Bool
     let leaving: Bool
     let dark: Bool
+    /// How long a new crane waits before folding up.
+    let foldDelay: Double
 
     typealias Branch = (originX: CGFloat, length: CGFloat)
 
@@ -478,7 +553,8 @@ private struct PerchBirds: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(tile: PerchModel.Tile, geometry: PerchLayout.Tile, branch: Branch, isHovered: Bool,
-         leaving: Bool, dark: Bool) {
+         leaving: Bool, dark: Bool, foldDelay: Double) {
+        self.foldDelay = foldDelay
         self.tile = tile
         self.geometry = geometry
         self.branch = branch
@@ -500,7 +576,7 @@ private struct PerchBirds: View {
         .onAppear {
             let animation: Animation = leaving
                 ? .linear(duration: PerchPanelController.foldOut)
-                : .linear(duration: PerchPanelController.foldIn).delay(PerchPanelController.foldInDelay)
+                : .linear(duration: PerchPanelController.foldIn).delay(foldDelay)
             withAnimation(animation) { fold = leaving ? 0 : 1 }
         }
     }
