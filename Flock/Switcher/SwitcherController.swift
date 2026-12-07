@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// One card in the switcher: a single window, or a tiled pair.
 struct SwitcherItem: Identifiable {
@@ -6,11 +7,19 @@ struct SwitcherItem: Identifiable {
     struct Member {
         let window: TrackedWindow
         let icon: NSImage
-        /// Window title, without Chrome's " - Google Chrome - Profile" suffix.
+        /// Window title, without Chrome's " - Google Chrome - Profile"
+        /// suffix or a trailing " - App".
         let title: String
         /// A tag name, the Chrome profile, or the app.
         let subtitle: String
+        let subtitleKind: WindowIdentity.SubtitleKind
         let tagColor: NSColor?
+
+        var isDimmed: Bool { window.isMinimized || window.isAppHidden }
+        /// Long titles with no spaces get one line, cut in the middle.
+        var isSpaceless: Bool { WindowTitle.isSpaceless(title) }
+        /// A colored chip always shows; plain text only if it adds something.
+        var showsSubtitle: Bool { tagColor != nil || !WindowTitle.subtitleRepeatsTitle(subtitle, title: title) }
     }
 
     let entry: SwitcherEntry
@@ -20,7 +29,7 @@ struct SwitcherItem: Identifiable {
     /// Each window has at most one card, so the focused window's ID is unique.
     var id: CGWindowID { entry.focusID }
     var isPair: Bool { members.count == 2 }
-    var isDimmed: Bool { members.allSatisfy { $0.window.isMinimized || $0.window.isAppHidden } }
+    var isDimmed: Bool { members.allSatisfy(\.isDimmed) }
 }
 
 /// What the panel shows. Published so SwiftUI redraws on change.
@@ -28,6 +37,9 @@ struct SwitcherItem: Identifiable {
 final class SwitcherModel: ObservableObject {
     @Published var items: [SwitcherItem] = []
     @Published var selectedIndex = 0
+    /// The window under the pointer: a single card's window, or one half of
+    /// a pair. Drives the hover plates only; it never changes the selection.
+    @Published var hoveredWindow: CGWindowID?
 }
 
 /// Runs the switcher: turns hotkey actions into a selection, shows the
@@ -89,8 +101,11 @@ final class SwitcherController {
         let selection = SwitcherSelection(count: items.count, backward: backward,
                                           currentIsFirst: currentIsFirst)
         self.selection = selection
-        model.items = items
-        model.selectedIndex = selection.index
+        withTransaction(Transaction(animation: nil)) {
+            model.items = items
+            model.selectedIndex = selection.index
+            model.hoveredWindow = nil
+        }
 
         let show = DispatchWorkItem { [weak self] in self?.showPanel() }
         pendingShow = show
@@ -101,7 +116,7 @@ final class SwitcherController {
         guard var selection else { return }
         selection.move(backward: backward)
         self.selection = selection
-        model.selectedIndex = selection.index
+        withTransaction(Transaction(animation: nil)) { model.selectedIndex = selection.index }
         // Pressing Tab again means you're browsing: show the panel now.
         showPanel()
     }
@@ -175,13 +190,15 @@ final class SwitcherController {
 
     private func makeMember(_ window: TrackedWindow) -> SwitcherItem.Member {
         let identity = identity.describe(window)
+        let title = WindowTitle.strippingAppSuffix(identity.title, appName: window.appName)
         let icon = NSRunningApplication(processIdentifier: window.pid)?.icon
             ?? NSWorkspace.shared.icon(for: .application)
         return SwitcherItem.Member(
             window: window,
             icon: icon,
-            title: identity.title.isEmpty ? window.appName : identity.title,
+            title: title.isEmpty ? window.appName : title,
             subtitle: identity.subtitle,
+            subtitleKind: identity.subtitleKind,
             tagColor: identity.color
         )
     }

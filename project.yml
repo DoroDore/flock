@@ -50,6 +50,7 @@ targets:
       - Flock/Switcher/SwitcherEntries.swift
       - Flock/Identity/ChromeProfileResolver.swift
       - Flock/Identity/TagStore.swift
+      - Flock/Identity/WindowTitle.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

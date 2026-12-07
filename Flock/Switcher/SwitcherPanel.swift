@@ -46,16 +46,27 @@ final class SwitcherPanel {
         let visible = screen.visibleFrame
 
         // Lay out the grid by hand: as many columns as fit in 90% of the
-        // screen width, and as many rows as fit in 90% of its height. More
-        // windows than that scroll.
+        // screen width (at most 8), and as many rows as fit in 90% of its
+        // height. More windows than that scroll.
         let columns = SwitcherView.columnCount(items: model.items.count, maxWidth: visible.width * 0.9)
         let rows = max(1, Int(ceil(Double(model.items.count) / Double(columns))))
         let width = SwitcherView.length(cells: columns, cell: SwitcherView.cardWidth)
-        let height = min(SwitcherView.length(cells: rows, cell: SwitcherView.cardHeight), visible.height * 0.9)
-        hosting.rootView = SwitcherView(model: model, onClick: hosting.rootView.onClick, columns: columns)
-        panel.setFrame(NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2,
+        let contentHeight = SwitcherView.length(cells: rows, cell: SwitcherView.cardHeight)
+        let maxHeight = floor(visible.height * 0.9)
+        let height = min(contentHeight, maxHeight)
+
+        withTransaction(Transaction(animation: nil)) {
+            hosting.rootView = SwitcherView(model: model, onClick: hosting.rootView.onClick,
+                                            columns: columns, overflows: contentHeight > maxHeight,
+                                            panelHeight: height)
+        }
+        panel.setFrame(NSRect(x: round(visible.midX - width / 2), y: round(visible.midY - height / 2),
                               width: width, height: height), display: true)
+        // The window shadow follows the drawn shape, so recompute it for the
+        // new size, and once more after SwiftUI has drawn the new content.
+        panel.invalidateShadow()
         panel.orderFrontRegardless()
+        DispatchQueue.main.async { [panel] in panel.invalidateShadow() }
     }
 
     func hide() {
@@ -74,16 +85,23 @@ struct SwitcherView: View {
     @ObservedObject var model: SwitcherModel
     let onClick: (Int, CGWindowID?) -> Void
     var columns = 1
+    /// More rows than fit: fade the top and bottom edges as a scroll hint.
+    var overflows = false
+    var panelHeight: CGFloat = 0
 
-    static let cardWidth: CGFloat = 148
-    static let cardHeight: CGFloat = 140
-    static let spacing: CGFloat = 8
-    static let padding: CGFloat = 14
+    @Environment(\.colorScheme) private var colorScheme
+
+    static let cardWidth: CGFloat = 152
+    static let cardHeight: CGFloat = 132
+    static let spacing: CGFloat = 4
+    static let padding: CGFloat = 12
+    static let cornerRadius: CGFloat = 22
+    static let maxColumns = 8
 
     /// How many cards fit side by side in `maxWidth`, capped at the count.
     static func columnCount(items: Int, maxWidth: CGFloat) -> Int {
         let fit = Int((maxWidth - padding * 2 + spacing) / (cardWidth + spacing))
-        return max(1, min(items, fit))
+        return max(1, min(items, fit, maxColumns))
     }
 
     /// Panel length for `cells` cards in a row or column, with padding.
@@ -91,20 +109,31 @@ struct SwitcherView: View {
         padding * 2 + CGFloat(cells) * cell + CGFloat(max(0, cells - 1)) * spacing
     }
 
+    private var isDark: Bool { colorScheme == .dark }
+
     var body: some View {
         let grid = Array(repeating: GridItem(.fixed(Self.cardWidth), spacing: Self.spacing), count: columns)
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical) {
                 LazyVGrid(columns: grid, spacing: Self.spacing) {
                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                        SwitcherCard(item: item, isSelected: index == model.selectedIndex) { windowID in
-                            onClick(index, windowID)
-                        }
-                        .id(item.id)
+                        SwitcherCard(item: item,
+                                     isSelected: index == model.selectedIndex,
+                                     hoveredWindow: model.hoveredWindow,
+                                     onHover: hover,
+                                     onClick: { windowID in onClick(index, windowID) })
+                            .id(item.id)
                     }
                 }
-                .padding(Self.padding)
+                .padding(.horizontal, Self.padding)
             }
+            // Never show a scroller: a legacy one would eat into the fixed
+            // grid width and clip the last column.
+            .scrollIndicators(.never)
+            .scrollBounceBehavior(.basedOnSize)
+            .contentMargins(.vertical, Self.padding, for: .scrollContent)
+            .modifier(EdgeFade(active: overflows, height: panelHeight))
             // Keep the selected card in view when there are more than fit.
             .onChange(of: model.selectedIndex) { _, index in
                 guard model.items.indices.contains(index) else { return }
@@ -115,135 +144,298 @@ struct SwitcherView: View {
                 proxy.scrollTo(model.items[model.selectedIndex].id)
             }
         }
-        .background(VisualEffectBackground())
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+        .background {
+            ZStack {
+                VisualEffectBackground(cornerRadius: Self.cornerRadius)
+                Color(nsColor: .windowBackgroundColor).opacity(isDark ? 0.60 : 0.30)
+            }
+        }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12),
+                                    lineWidth: 0.5))
+    }
+
+    private func hover(_ windowID: CGWindowID, _ inside: Bool) {
+        if inside {
+            model.hoveredWindow = windowID
+        } else if model.hoveredWindow == windowID {
+            model.hoveredWindow = nil
+        }
     }
 }
+
+/// Fades the top and bottom 12pt of the scroll view, only when it scrolls.
+private struct EdgeFade: ViewModifier {
+    let active: Bool
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        if active, height > 24 {
+            let edge = 12 / height
+            content.mask(LinearGradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black, location: edge),
+                .init(color: .black, location: 1 - edge),
+                .init(color: .clear, location: 1),
+            ], startPoint: .top, endPoint: .bottom))
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - Card
 
 struct SwitcherCard: View {
     let item: SwitcherItem
     let isSelected: Bool
+    let hoveredWindow: CGWindowID?
+    let onHover: (CGWindowID, Bool) -> Void
     /// Called with the clicked window for a pair (left or right half), nil for a single.
     let onClick: (CGWindowID?) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let radius: CGFloat = 10
+    private var isDark: Bool { colorScheme == .dark }
+    private var hoverAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.10) }
+
     var body: some View {
-        VStack(spacing: 6) {
+        Group {
             if item.isPair {
-                pairIcons
+                pairContent
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Tiled pair: \(item.members[0].title) and \(item.members[1].title)")
             } else {
-                singleIcon(item.members[0])
+                singleContent(item.members[0])
+                    .accessibilityElement(children: .combine)
             }
-            titles
-            subtitle
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 10)
-        .frame(width: SwitcherView.cardWidth, height: SwitcherView.cardHeight)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.35) : Color.clear)
-        )
-        .overlay(alignment: .top) { tagBars }
+        .frame(width: SwitcherView.cardWidth, height: SwitcherView.cardHeight, alignment: .top)
+        .background { plates }
         .contentShape(Rectangle())
         .overlay { clickTargets }
     }
 
-    // MARK: Icons
+    // MARK: Single
 
-    private func singleIcon(_ member: SwitcherItem.Member) -> some View {
-        let dimmed = member.window.isMinimized || member.window.isAppHidden
-        return ZStack(alignment: .bottomTrailing) {
-            Image(nsImage: member.icon)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 64, height: 64)
-            if dimmed {
-                Image(systemName: member.window.isMinimized ? "minus.circle.fill" : "eye.slash.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.white, .gray)
-                    .offset(x: 4, y: 4)
+    private func singleContent(_ member: SwitcherItem.Member) -> some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottomTrailing) {
+                icon(member, size: 56)
+                if member.isDimmed {
+                    badge(member, ring: 20, symbol: 16).offset(x: 4, y: 4)
+                }
             }
+            Color.clear.frame(height: 6)
+            singleTitle(member)
+            if member.showsSubtitle {
+                Color.clear.frame(height: 3)
+                subtitleRow(member)
+            }
+            Spacer(minLength: 0)
         }
-        .opacity(dimmed ? 0.6 : 1)
+        .padding(.top, 10)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
     }
 
-    /// Two icons in a split frame, mirroring how the windows are tiled.
-    private var pairIcons: some View {
-        HStack(spacing: 2) {
-            ForEach(item.members, id: \.window.id) { member in
-                Image(nsImage: member.icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 44, height: 44)
-                    .frame(width: 54, height: 64)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.primary.opacity(member.window.id == item.entry.focusID ? 0.14 : 0.06))
-                    )
-            }
-        }
+    private func singleTitle(_ member: SwitcherItem.Member) -> some View {
+        lines(Text(member.title), spaceless: member.isSpaceless)
+            .font(.system(size: 12, weight: .medium))
+            .multilineTextAlignment(.center)
+            .allowsTightening(true)
+            .foregroundStyle(isSelected ? Self.pillText
+                             : member.isDimmed ? Color.primary.opacity(0.6) : Color.primary)
+            .modifier(Pill(isOn: isSelected))
+            .frame(maxWidth: .infinity)
     }
 
-    // MARK: Text
+    /// Two wrapped lines, or one line cut in the middle for spaceless titles.
+    @ViewBuilder
+    private func lines(_ text: Text, spaceless: Bool) -> some View {
+        if spaceless {
+            text.lineLimit(1).truncationMode(.middle)
+        } else {
+            text.lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     @ViewBuilder
-    private var titles: some View {
-        if item.isPair {
-            // One line per window, left then right.
-            VStack(spacing: 1) {
-                ForEach(item.members, id: \.window.id) { member in
-                    Text(member.title)
-                        .font(.system(size: 11, weight: member.window.id == item.entry.focusID ? .semibold : .regular))
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .top)
-        } else {
-            Text(item.members[0].title)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .top)
-        }
-    }
-
-    private var subtitle: some View {
-        HStack(spacing: 4) {
-            if item.isPair {
-                Image(systemName: "rectangle.split.2x1")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-                Text("Tiled pair")
+    private func subtitleRow(_ member: SwitcherItem.Member) -> some View {
+        Group {
+            if let color = member.tagColor {
+                chip(member, color: Color(nsColor: color))
             } else {
-                if let color = item.members[0].tagColor {
-                    Circle().fill(Color(nsColor: color)).frame(width: 7, height: 7)
-                }
-                Text(item.members[0].subtitle)
+                Text(member.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.primary.opacity(0.6))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
-        .font(.system(size: 10))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
+        .frame(maxWidth: 136)
+        .frame(height: 17)
     }
 
-    /// Thin bars in each window's tag color: one centered bar for a single,
-    /// one over each half for a pair.
-    private var tagBars: some View {
-        HStack(spacing: 18) {
-            ForEach(item.members, id: \.window.id) { member in
-                if let color = member.tagColor {
-                    Capsule().fill(Color(nsColor: color)).frame(width: item.isPair ? 28 : 36, height: 3)
-                } else if item.isPair {
-                    Color.clear.frame(width: 28, height: 3)
+    /// The window's one color mark: its tag or Chrome profile, with a glyph
+    /// saying which.
+    private func chip(_ member: SwitcherItem.Member, color: Color) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: member.subtitleKind == .chromeProfile ? "person.crop.circle.fill" : "tag.fill")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(color)
+            Text(member.subtitle)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.primary.opacity(0.85))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 7)
+        .frame(height: 17)
+        .background(Capsule().fill(color.opacity(isDark ? 0.32 : 0.22)))
+        .overlay(Capsule().strokeBorder(color.opacity(0.50), lineWidth: 0.5))
+    }
+
+    // MARK: Pair
+
+    private var pairContent: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                pairMember(item.members[0])
+                Capsule()
+                    .fill(Color.primary.opacity(0.18))
+                    .frame(width: 1, height: 30)
+                    // Center on the icons, not the icons plus focus dots.
+                    .padding(.bottom, 8)
+                pairMember(item.members[1])
+            }
+            .frame(height: 56)
+            Color.clear.frame(height: 6)
+            VStack(spacing: 0) {
+                ForEach(item.members, id: \.window.id) { pairLine($0) }
+            }
+            Color.clear.frame(height: 3)
+            HStack(spacing: 4) {
+                Image(systemName: "rectangle.split.2x1").font(.system(size: 10))
+                Text("Tiled pair")
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(Color.primary.opacity(0.6))
+            .frame(height: 17)
+            Spacer(minLength: 0)
+        }
+        // Two title lines need 2pt more than a single card's layout allows.
+        .padding(.top, 8)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
+    }
+
+    private func isFocus(_ member: SwitcherItem.Member) -> Bool {
+        member.window.id == item.entry.focusID
+    }
+
+    private func pairMember(_ member: SwitcherItem.Member) -> some View {
+        VStack(spacing: 3) {
+            ZStack(alignment: .bottomTrailing) {
+                icon(member, size: 48)
+                if member.isDimmed {
+                    badge(member, ring: 16, symbol: 13).offset(x: 3, y: 3)
                 }
             }
+            Circle()
+                .fill(isFocus(member) ? Color.primary.opacity(0.55) : Color.clear)
+                .frame(width: 4, height: 4)
         }
-        .padding(.top, 3)
+        .frame(width: 48, height: 56, alignment: .top)
     }
 
-    // MARK: Clicks
+    private func pairLine(_ member: SwitcherItem.Member) -> some View {
+        let focused = isFocus(member)
+        let onPill = focused && isSelected
+        let style: Color = onPill ? Self.pillText
+            : (focused && !member.isDimmed) ? Color.primary : Color.primary.opacity(0.6)
+        return HStack(spacing: 4) {
+            if let color = member.tagColor {
+                Circle()
+                    .fill(Color(nsColor: color))
+                    .frame(width: 7, height: 7)
+                    .overlay(Circle().strokeBorder(onPill ? Color.white.opacity(0.7) : Color.primary.opacity(0.15),
+                                                   lineWidth: 0.5))
+            }
+            Text(member.title)
+                .lineLimit(1)
+                .truncationMode(member.isSpaceless ? .middle : .tail)
+        }
+        .font(.system(size: 12, weight: focused ? .medium : .regular))
+        .foregroundStyle(style)
+        .modifier(Pill(isOn: onPill))
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: Shared pieces
+
+    private func icon(_ member: SwitcherItem.Member, size: CGFloat) -> some View {
+        Image(nsImage: member.icon)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size, height: size)
+            // Opacity on the image only, so the badge stays solid.
+            .opacity(member.isDimmed ? 0.45 : 1)
+    }
+
+    /// Minimized, or the whole app is hidden (which wins).
+    private func badge(_ member: SwitcherItem.Member, ring: CGFloat, symbol: CGFloat) -> some View {
+        ZStack {
+            Circle().fill(Color(nsColor: .windowBackgroundColor)).frame(width: ring, height: ring)
+            Image(systemName: member.window.isAppHidden ? "eye.slash.circle.fill" : "minus.circle.fill")
+                .font(.system(size: symbol))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, Color(nsColor: .systemGray))
+        }
+    }
+
+    static let pillText = Color(nsColor: .alternateSelectedControlTextColor)
+
+    // MARK: Plates and clicks
+
+    /// The selection plate, plus hover plates that fade in under the pointer.
+    private var plates: some View {
+        let cardShape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+        let cardHovered = item.entry.windowIDs.contains { $0 == hoveredWindow }
+        return ZStack {
+            cardShape
+                .fill(Color.primary.opacity(isDark ? 0.14 : 0.10))
+                .opacity(isSelected ? 1 : 0)
+            if item.isPair {
+                // Each half lights up on its own, since clicking a half
+                // focuses that window.
+                HStack(spacing: 0) {
+                    halfPlate(leading: true).opacity(hoveredWindow == item.members[0].window.id ? 1 : 0)
+                    halfPlate(leading: false).opacity(hoveredWindow == item.members[1].window.id ? 1 : 0)
+                }
+                .animation(hoverAnimation, value: hoveredWindow)
+            } else {
+                cardShape
+                    .fill(Color.primary.opacity(0.05))
+                    .opacity(cardHovered && !isSelected ? 1 : 0)
+                    .animation(hoverAnimation, value: cardHovered)
+            }
+        }
+    }
+
+    private func halfPlate(leading: Bool) -> some View {
+        let r = Self.radius
+        return UnevenRoundedRectangle(topLeadingRadius: leading ? r : 0,
+                                      bottomLeadingRadius: leading ? r : 0,
+                                      bottomTrailingRadius: leading ? 0 : r,
+                                      topTrailingRadius: leading ? 0 : r,
+                                      style: .continuous)
+            .fill(Color.primary.opacity(0.05))
+            .frame(width: SwitcherView.cardWidth / 2)
+    }
 
     /// A single card is one target. A pair card splits down the middle, so
     /// clicking a half focuses that window.
@@ -251,22 +443,60 @@ struct SwitcherCard: View {
         HStack(spacing: 0) {
             if item.isPair {
                 ForEach(item.members, id: \.window.id) { member in
-                    Color.clear.contentShape(Rectangle()).onTapGesture { onClick(member.window.id) }
+                    target(member.window.id) { onClick(member.window.id) }
                 }
             } else {
-                Color.clear.contentShape(Rectangle()).onTapGesture { onClick(nil) }
+                target(item.members[0].window.id) { onClick(nil) }
             }
         }
     }
+
+    private func target(_ windowID: CGWindowID, action: @escaping () -> Void) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onHover { onHover(windowID, $0) }
+            .onTapGesture(perform: action)
+    }
 }
 
-/// The frosted HUD background used behind the cards.
+/// The accent pill behind a selected title. Its padding is always there, so
+/// selecting a card only swaps colors and never moves the text.
+private struct Pill: ViewModifier {
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background {
+                if isOn {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color(nsColor: .selectedContentBackgroundColor))
+                }
+            }
+    }
+}
+
+/// The frosted HUD material behind the cards: the only blur in the panel.
 struct VisualEffectBackground: NSViewRepresentable {
+    var cornerRadius: CGFloat
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .hudWindow
         view.blendingMode = .behindWindow
         view.state = .active
+        view.isEmphasized = false
+        // Behind-window blur ignores SwiftUI clipping, so round it here too
+        // or its corners show square.
+        let r = cornerRadius
+        let mask = NSImage(size: NSSize(width: r * 2 + 1, height: r * 2 + 1), flipped: false) { rect in
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        mask.resizingMode = .stretch
+        view.maskImage = mask
         return view
     }
 

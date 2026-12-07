@@ -163,3 +163,39 @@ final class TagStoreTests: XCTestCase {
         XCTAssertNotNil(store.tag(for: app))
     }
 }
+
+final class WindowTitleTests: XCTestCase {
+    func testStripsTrailingAppName() {
+        XCTAssertEqual(WindowTitle.strippingAppSuffix("main.swift — Xcode", appName: "Xcode"), "main.swift")
+        XCTAssertEqual(WindowTitle.strippingAppSuffix("Inbox - Mail", appName: "Mail"), "Inbox")
+        XCTAssertEqual(WindowTitle.strippingAppSuffix("Notes – Notes", appName: "Notes"), "Notes")
+    }
+
+    func testKeepsTitleThatIsOnlyTheAppName() {
+        XCTAssertEqual(WindowTitle.strippingAppSuffix("Messages", appName: "Messages"), "Messages")
+        XCTAssertEqual(WindowTitle.strippingAppSuffix(" - Mail", appName: "Mail"), " - Mail")
+    }
+
+    func testLeavesOtherDashesAlone() {
+        XCTAssertEqual(WindowTitle.strippingAppSuffix("Mail - Draft", appName: "Mail"), "Mail - Draft")
+        XCTAssertEqual(WindowTitle.strippingAppSuffix("a - b", appName: ""), "a - b")
+    }
+
+    func testSpaceless() {
+        XCTAssertTrue(WindowTitle.isSpaceless("IMG_20240101_120000.heic"))
+        XCTAssertFalse(WindowTitle.isSpaceless("short.txt"))
+        XCTAssertFalse(WindowTitle.isSpaceless("A long title with spaces in it"))
+    }
+
+    func testSubtitleRepeatsTitle() {
+        XCTAssertTrue(WindowTitle.subtitleRepeatsTitle("Messages", title: "messages"))
+        XCTAssertFalse(WindowTitle.subtitleRepeatsTitle("Finder", title: "Downloads"))
+    }
+
+    func testFallbackColorIsStableAndInRange() {
+        // FNV-1a of "Default" is fixed, so this pins the hash across launches.
+        XCTAssertEqual(WindowTitle.fallbackColorIndex(for: "Default", count: 8), 433_860_734 % 8)
+        let spread = Set((1...8).map { WindowTitle.fallbackColorIndex(for: "Profile \($0)", count: 8) })
+        XCTAssertGreaterThan(spread.count, 1)
+    }
+}

@@ -10,6 +10,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboarding: PermissionWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        // For checking the UI in the other appearance without changing the
+        // system setting: launch with `-debugAppearance dark` (or light).
+        switch UserDefaults.standard.string(forKey: "debugAppearance") {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
+        #endif
         statusMenu = StatusMenu(
             permission: permission,
             servicesProvider: { [weak self] in self?.services },
