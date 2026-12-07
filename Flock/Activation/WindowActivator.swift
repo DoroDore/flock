@@ -20,7 +20,8 @@ enum WindowActivator {
     /// activated only after macOS confirms the partner's app is frontmost:
     /// activation is asynchronous, and doing both at once can let the
     /// partner's activation land last and steal focus. That ordering can
-    /// show as a brief flash.
+    /// show as a brief flash. Activating an app also brings all its other
+    /// windows forward, so the partner is raised again at the end.
     /// Bumped by every switch. A pair activation still waiting for its
     /// partner's app checks it before finishing, so a newer switch wins.
     private static var generation = 0
@@ -51,6 +52,15 @@ enum WindowActivator {
             // You've switched somewhere else meanwhile: don't steal focus back.
             guard myGeneration == generation else { return }
             activate(focus)
+            // Making the focused app frontmost brings all its windows
+            // forward, and another of them can cover the partner (Chrome's
+            // other window over the right half). Raise the partner back on
+            // top; it doesn't take focus. Once more after apps settle.
+            partner.element.perform(kAXRaiseAction)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                guard myGeneration == generation else { return }
+                partner.element.perform(kAXRaiseAction)
+            }
         }
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
