@@ -18,10 +18,12 @@ private func CGSCopySpacesForWindows(_ connection: Int32, _ mask: Int32, _ windo
 /// stranded: Flock restores them all on quit, and on the next launch after
 /// a crash.
 ///
-/// An app whose windows are all parked is also hidden, as with Cmd-H. A
-/// window in a corner is still on the desktop, so Mission Control would
-/// make room for it, shrinking everything else; a hidden app's windows
-/// aren't shown there. Bringing a window back unhides its app.
+/// A window in a corner is still on the desktop, so Mission Control would
+/// make room for it, shrinking everything else. So an app whose windows
+/// are all parked is also hidden, as with Cmd-H (a hidden app's windows
+/// aren't shown there), and bringing a window back unhides it. A parked
+/// window whose app still has others open is minimized in its corner
+/// instead (`ParkMethod.tucked`).
 ///
 /// A parked window also comes back by itself when you:
 /// - focus it some other way (Cmd-Tab, the Dock, the Window menu);
@@ -218,30 +220,46 @@ final class Parker {
             parkedAt[member.id] = nil
         }
         let focusID = parked.contains { $0.windowID == id } ? id : parked[0].windowID
-        store.replace(PerchItem(id: provisional.id, windows: parked, focusID: focusID))
+        let settled = keepOutOfMissionControl(parked)
+        store.replace(PerchItem(id: provisional.id, windows: settled, focusID: focusID))
         Log.perch.notice("parked \(members.map(\.label).joined(separator: " + "), privacy: .public)")
-        hideAppsWithEverythingParked(Set(parked.map(\.pid)))
         focusNext(skipping: Set(parked.map(\.windowID)))
     }
 
-    /// Hides each of these apps whose windows are now all parked. Not
-    /// Finder: it's the desktop, and focus falls back to it.
+    /// Keeps just-parked windows out of Mission Control: hides each app
+    /// whose windows are now all parked, and minimizes the others in their
+    /// corners (`ParkMethod.tucked`). Returns the windows with their methods
+    /// updated.
     ///
     /// "All" means every window the app has on any Space, not just the ones
     /// Flock tracks (apps only report the current Space's), so a window on
-    /// another desktop never vanishes with it.
-    private func hideAppsWithEverythingParked(_ pids: Set<pid_t>) {
+    /// another desktop never vanishes with it. Finder is never hidden: it's
+    /// the desktop, and focus falls back to it.
+    private func keepOutOfMissionControl(_ parked: [ParkedWindow]) -> [ParkedWindow] {
         let everywhere = Self.windowsOnSpacesByOwner()
-        for pid in pids {
+        var tuck: Set<CGWindowID> = []
+        for pid in Set(parked.map(\.pid)) {
+            guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
             let windows = everywhere.map { $0[pid] ?? [] }
                 ?? tracker.windows.values.filter { $0.pid == pid }.map(\.id)
-            guard !windows.isEmpty, windows.allSatisfy({ store.isParked($0) }),
-                  let app = NSRunningApplication(processIdentifier: pid), !app.isHidden,
-                  app.bundleIdentifier != "com.apple.finder" else { continue }
-            Log.perch.info("hiding \(app.localizedName ?? "app", privacy: .public): all its windows are parked")
-            // (hide() can report false and hide anyway: it's asynchronous.)
-            app.hide()
-            hiddenByFlock.insert(pid)
+            if windows.allSatisfy({ store.isParked($0) }), app.bundleIdentifier != "com.apple.finder" {
+                guard !app.isHidden else { continue }
+                Log.perch.info("hiding \(app.localizedName ?? "app", privacy: .public): all its windows are parked")
+                // (hide() can report false and hide anyway: it's asynchronous.)
+                app.hide()
+                hiddenByFlock.insert(pid)
+            } else {
+                for window in parked where window.pid == pid && window.method == .corner {
+                    tuck.insert(window.windowID)
+                }
+            }
+        }
+        return parked.map { window in
+            guard tuck.contains(window.windowID), let tracked = tracker.windows[window.windowID],
+                  tracked.element.set(kAXMinimizedAttribute, kCFBooleanTrue) == .success else { return window }
+            var tucked = window
+            tucked.method = .tucked
+            return tucked
         }
     }
 
@@ -352,7 +370,16 @@ final class Parker {
     /// re-read, or nil if it isn't tracked or didn't come back.
     private func putBack(_ parked: ParkedWindow, visibleFrames: [CGRect]) -> TrackedWindow? {
         guard let window = tracker.windows[parked.windowID] else { return nil }
+        let app = NSRunningApplication(processIdentifier: window.pid)
+        // Hidden because all its windows were parked: it's shown again once
+        // this one is back. Say so first: bringing the window back can
+        // unhide the app by itself, and its other windows with it.
+        let hidden = app?.isHidden == true || hiddenByFlock.contains(window.pid)
+        if hidden { unhidingForRestore.insert(window.pid) }
         switch parked.method {
+        case .tucked:
+            guard window.element.set(kAXMinimizedAttribute, kCFBooleanFalse) == .success else { return nil }
+            fallthrough
         case .corner:
             let target = ParkGeometry.restoreFrame(saved: parked.frame, visibleFrames: visibleFrames)
             guard window.element.setFrame(target) == .success,
@@ -361,14 +388,20 @@ final class Parker {
         case .minimize:
             guard window.element.set(kAXMinimizedAttribute, kCFBooleanFalse) == .success else { return nil }
         }
-        // Hidden because all its windows were parked: show it again, now
-        // that this one is back in place.
-        if let app = NSRunningApplication(processIdentifier: window.pid), app.isHidden {
-            unhidingForRestore.insert(window.pid)
-            app.unhide()
-        }
+        if let app, app.isHidden { app.unhide() }
         parkedAt[parked.windowID] = nil
         return tracker.refresh(window.id)
+    }
+
+    /// Brings an item's tucked windows out of the Dock into their corners,
+    /// out of sight, ahead of `restore` moving them back. They come back in
+    /// the corner they were minimized in.
+    func unminimizeTucked(_ item: PerchItem) {
+        for parked in item.windows where parked.method == .tucked {
+            guard let window = tracker.windows[parked.windowID],
+                  window.element.set(kAXMinimizedAttribute, kCFBooleanFalse) == .success else { continue }
+            store.updateMethod(.corner, windowID: parked.windowID)
+        }
     }
 
     /// Restores the item a window belongs to.
@@ -459,12 +492,23 @@ final class Parker {
 
     func windowMinimizedChanged(_ window: TrackedWindow) {
         if window.isMinimized { lastIncidental = Date() }
-        guard !window.isMinimized, let item = store.item(containing: window.id),
-              item.windows.first(where: { $0.windowID == window.id })?.method == .minimize else { return }
-        // Unminimized from the Dock: it's back.
-        Log.perch.notice("\(window.label, privacy: .public) was unminimized; unparked")
-        store.forget(windowID: window.id)
-        parkedAt[window.id] = nil
+        guard !window.isMinimized,
+              let method = store.item(containing: window.id)?.windows
+                .first(where: { $0.windowID == window.id })?.method else { return }
+        switch method {
+        case .minimize:
+            // Unminimized from the Dock: it's back.
+            Log.perch.notice("\(window.label, privacy: .public) was unminimized; unparked")
+            store.forget(windowID: window.id)
+            parkedAt[window.id] = nil
+        case .tucked:
+            // Unminimized from the Dock, into its corner: finish bringing
+            // it back. (Flock's own unminimizing changes the method first.)
+            Log.perch.notice("\(window.label, privacy: .public) was unminimized from its corner; restoring")
+            restore(windowID: window.id)
+        case .corner:
+            break
+        }
     }
 
     func windowTitleChanged(_ window: TrackedWindow) {

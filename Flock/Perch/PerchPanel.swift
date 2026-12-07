@@ -344,7 +344,7 @@ final class PerchPanelController {
             for (i, (member, bird)) in zip(tile.members, birds).enumerated() {
                 guard let parked = item.windows.first(where: { $0.windowID == member.window.id }) else { continue }
                 // Where putBack will put it.
-                let target = parked.method == .corner
+                let target = parked.method != .minimize
                     ? ParkGeometry.restoreFrame(saved: parked.frame, visibleFrames: visible) : parked.frame
                 guard onMainDisplay(target) else { continue }
                 var flight = PaperFlightController.Flight(
@@ -355,6 +355,9 @@ final class PerchPanelController {
             }
         }
         flights.fly(list)
+        // Minimized windows come out of the Dock into their corners now,
+        // out of sight, so they're ready to move back as the paper lands.
+        for item in items { parker.unminimizeTucked(item) }
 
         // As the paper lands: put the windows back under it.
         let landed = list.isEmpty ? 0 : Self.flightBack * (1 - Self.landingFade)
