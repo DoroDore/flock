@@ -53,6 +53,10 @@ targets:
       - Flock/Identity/WindowTitle.swift
       - Flock/Identity/IconTint.swift
       - Flock/Crane/CraneArt.swift
+      - Flock/Perch/ParkGeometry.swift
+      - Flock/Perch/BranchArt.swift
+      - Flock/Perch/PerchLayout.swift
+      - Flock/Perch/PerchItem.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

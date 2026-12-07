@@ -1,11 +1,19 @@
 import AppKit
 import SwiftUI
 
-/// Settings: for now, just the switcher shortcut.
+/// Settings: the switcher and park shortcuts.
 struct SettingsView: View {
     @State var shortcut: Shortcut
+    @State var parkShortcut: Shortcut
     let onChange: (Shortcut) -> Void
+    let onParkChange: (Shortcut) -> Void
     let onRecordingChange: (Bool) -> Void
+
+    /// The switcher is checked first, so an identical park shortcut would never fire.
+    private var clashes: Bool {
+        var logic = SwitcherKeyLogic(shortcut: shortcut, parkShortcut: parkShortcut)
+        return logic.handle(.keyDown(keyCode: parkShortcut.keyCode, flags: parkShortcut.holdMask)).action != .park
+    }
 
     var body: some View {
         // A plain stack, not a grouped Form: a Form scrolls internally and
@@ -23,10 +31,28 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Divider().padding(.vertical, 4)
+
+            HStack {
+                Text("Park window")
+                Spacer()
+                ShortcutRecorder(shortcut: $parkShortcut, onRecordingChange: onRecordingChange)
+                    .frame(width: 160, height: 24)
+                Button("Reset") { parkShortcut = .defaultPark }
+                    .disabled(parkShortcut == .defaultPark)
+            }
+            Text(clashes
+                 ? "This is the same as the switcher shortcut, so it won't park anything. Pick another."
+                 : "Moves the window you're in (with its partner, if it's tiled) to the perch at the top right. Click its crane to bring it back.")
+                .font(.caption)
+                .foregroundStyle(clashes ? Color.red : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 460)
         .onChange(of: shortcut) { _, newValue in onChange(newValue) }
+        .onChange(of: parkShortcut) { _, newValue in onParkChange(newValue) }
     }
 }
 
@@ -44,9 +70,14 @@ final class SettingsWindowController {
         if window == nil {
             let view = SettingsView(
                 shortcut: hotkey.shortcut,
+                parkShortcut: hotkey.parkShortcut ?? .defaultPark,
                 onChange: { [weak self] shortcut in
                     self?.hotkey.shortcut = shortcut
                     shortcut.saveAsSwitcher()
+                },
+                onParkChange: { [weak self] shortcut in
+                    self?.hotkey.parkShortcut = shortcut
+                    shortcut.saveAsPark()
                 },
                 onRecordingChange: { [weak self] recording in
                     self?.hotkey.isSuspended = recording

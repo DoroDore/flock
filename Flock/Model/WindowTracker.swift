@@ -24,6 +24,17 @@ final class WindowTracker {
     private(set) var pairs: [WindowPair] = []
     /// Called when a window closes or its app quits.
     var onWindowRemoved: ((TrackedWindow) -> Void)?
+    /// Called when a window is first seen (at launch, on creation, or when
+    /// it turns up on a rescan).
+    var onWindowAdded: ((TrackedWindow) -> Void)?
+    /// Called after a window moves or resizes, with its new frame stored.
+    var onWindowMoved: ((TrackedWindow) -> Void)?
+    /// Called when a window is minimized or unminimized.
+    var onWindowMinimizedChanged: ((TrackedWindow) -> Void)?
+    var onWindowTitleChanged: ((TrackedWindow) -> Void)?
+    /// Called when you focus a window yourself: by activating its app or
+    /// focusing it inside the frontmost app. Not for Flock's own switches.
+    var onWindowFocused: ((TrackedWindow) -> Void)?
 
     private var workspaceTokens: [NSObjectProtocol] = []
     private var screenToken: NSObjectProtocol?
@@ -46,7 +57,7 @@ final class WindowTracker {
         }
         on(NSWorkspace.didLaunchApplicationNotification) { [weak self] in self?.addApp($0) }
         on(NSWorkspace.didTerminateApplicationNotification) { [weak self] in self?.removeApp(pid: $0.processIdentifier) }
-        on(NSWorkspace.didActivateApplicationNotification) { [weak self] in self?.appActivated($0) }
+        on(NSWorkspace.didActivateApplicationNotification) { [weak self] in self?.appActivated($0, notify: true) }
         on(NSWorkspace.didHideApplicationNotification) { [weak self] in self?.setHidden(true, pid: $0.processIdentifier) }
         on(NSWorkspace.didUnhideApplicationNotification) { [weak self] in self?.setHidden(false, pid: $0.processIdentifier) }
 
@@ -141,13 +152,16 @@ final class WindowTracker {
 
     /// Moves the app's focused window to the front of the MRU list.
     /// Returns true if that window is one we track.
+    /// - Parameter notify: report the focus to `onWindowFocused` (false
+    ///   when Flock is only checking, not reacting to an activation).
     @discardableResult
-    private func appActivated(_ app: NSRunningApplication) -> Bool {
+    private func appActivated(_ app: NSRunningApplication, notify: Bool = false) -> Bool {
         let axApp = AXElement.application(pid: app.processIdentifier)
         guard let focused = axApp.focusedWindow, let id = focused.windowID else { return false }
         if windows[id] == nil { addWindow(focused, app: app) }
-        guard windows[id] != nil else { return false }
+        guard let window = windows[id] else { return false }
         touch(id)
+        if notify { onWindowFocused?(window) }
         return true
     }
 
@@ -215,12 +229,24 @@ final class WindowTracker {
         mruOrder.append(id)
         hub.observeWindow(element, pid: app.processIdentifier)
         schedulePairCheck()
+        if let window = windows[id] { onWindowAdded?(window) }
     }
 
     private func removeWindow(_ id: CGWindowID) {
         guard let window = windows.removeValue(forKey: id) else { return }
         mruOrder.removeAll { $0 == id }
         onWindowRemoved?(window)
+    }
+
+    /// Re-reads a window's frame and minimized state now, instead of waiting
+    /// for its notifications (Flock just moved it and wants the result).
+    @discardableResult
+    func refresh(_ id: CGWindowID) -> TrackedWindow? {
+        guard let window = windows[id] else { return nil }
+        if let frame = window.element.frame { windows[id]?.frame = frame }
+        windows[id]?.isMinimized = window.element.isMinimized
+        schedulePairCheck()
+        return windows[id]
     }
 
     /// Called after Flock activates a window, so MRU order is right even
@@ -291,6 +317,7 @@ final class WindowTracker {
             if let id = trackedID(for: element, pid: pid),
                pid == NSWorkspace.shared.frontmostApplication?.processIdentifier {
                 touch(id)
+                if let window = windows[id] { onWindowFocused?(window) }
             }
 
         case kAXUIElementDestroyedNotification:
@@ -303,17 +330,20 @@ final class WindowTracker {
             if let id = trackedID(for: element, pid: pid), let frame = element.frame {
                 windows[id]?.frame = frame
                 schedulePairCheck()
+                if let window = windows[id] { onWindowMoved?(window) }
             }
 
         case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
             if let id = trackedID(for: element, pid: pid) {
                 windows[id]?.isMinimized = notification == kAXWindowMiniaturizedNotification
                 schedulePairCheck()
+                if let window = windows[id] { onWindowMinimizedChanged?(window) }
             }
 
         case kAXTitleChangedNotification:
             if let id = trackedID(for: element, pid: pid) {
                 windows[id]?.title = element.title ?? ""
+                if let window = windows[id] { onWindowTitleChanged?(window) }
             }
 
         default:
@@ -360,7 +390,7 @@ final class WindowTracker {
         pairs = newPairs
     }
 
-    private static func onScreenWindowIDs() -> Set<CGWindowID> {
+    static func onScreenWindowIDs() -> Set<CGWindowID> {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                     kCGNullWindowID) as? [[String: Any]] else { return [] }
         return Set(info.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })

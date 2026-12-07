@@ -3,7 +3,7 @@ import AppKit
 import CoreGraphics
 import os
 
-/// A CGEventTap that watches the keyboard for the switcher shortcut.
+/// A CGEventTap that watches the keyboard for the switcher and park shortcuts.
 ///
 /// An event tap sees every key event in the login session before apps do,
 /// and can drop events (that's how Option-Tab never reaches the frontmost
@@ -15,7 +15,7 @@ import os
 /// callback only runs the small state machine (under a lock) and hands
 /// actions to the main queue.
 final class HotkeyTap: @unchecked Sendable {
-    /// Called on the main thread for each switcher action.
+    /// Called on the main thread for each switcher (or park) action.
     @MainActor var onAction: ((SwitcherKeyLogic.Action) -> Void)?
 
     private struct State {
@@ -28,8 +28,9 @@ final class HotkeyTap: @unchecked Sendable {
     private var thread: Thread?
     private var runLoop: CFRunLoop?
 
-    init(shortcut: Shortcut) {
-        state = OSAllocatedUnfairLock(initialState: State(logic: SwitcherKeyLogic(shortcut: shortcut)))
+    init(shortcut: Shortcut, parkShortcut: Shortcut? = nil) {
+        state = OSAllocatedUnfairLock(initialState: State(
+            logic: SwitcherKeyLogic(shortcut: shortcut, parkShortcut: parkShortcut)))
     }
 
     /// While true, every event passes through untouched (used while the
@@ -52,6 +53,11 @@ final class HotkeyTap: @unchecked Sendable {
                 $0.logic.reset()
             }
         }
+    }
+
+    var parkShortcut: Shortcut? {
+        get { state.withLock { $0.logic.parkShortcut } }
+        set { state.withLock { $0.logic.parkShortcut = newValue } }
     }
 
     /// Ends a switch that was finished some other way (mouse click, panel

@@ -25,9 +25,14 @@ struct Shortcut: Codable, Equatable {
     static let returnKeyCode: UInt16 = 36
     static let leftArrowKeyCode: UInt16 = 123
     static let rightArrowKeyCode: UInt16 = 124
+    static let pKeyCode: UInt16 = 35
 
     /// Option-Tab: Cmd-Tab stays free for Vorssaint's switcher.
     static let defaultSwitcher = Shortcut(keyCode: tabKeyCode, modifiers: option, keyLabel: "Tab")
+
+    /// Control-Option-P parks the frontmost window. Option alone would
+    /// steal a typed character (⌥P is π), and ⌃⌥ is free in most apps.
+    static let defaultPark = Shortcut(keyCode: pKeyCode, modifiers: control | option, keyLabel: "P")
 
     /// The modifiers that must stay held while the switcher is open.
     var holdMask: UInt64 { modifiers & Self.holdModifiers }
@@ -47,16 +52,35 @@ struct Shortcut: Codable, Equatable {
 }
 
 extension Shortcut {
-    private static let defaultsKey = "switcherShortcut"
+    private static let switcherKey = "switcherShortcut"
+    private static let parkKey = "parkShortcut"
 
     static func loadSwitcher(from defaults: UserDefaults = .standard) -> Shortcut {
-        guard let data = defaults.data(forKey: defaultsKey),
-              let shortcut = try? JSONDecoder().decode(Shortcut.self, from: data),
-              shortcut.isValidForSwitcher else { return .defaultSwitcher }
-        return shortcut
+        load(switcherKey, default: .defaultSwitcher, from: defaults)
     }
 
     func saveAsSwitcher(to defaults: UserDefaults = .standard) {
-        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.defaultsKey) }
+        save(Self.switcherKey, to: defaults)
+    }
+
+    /// The same rule as the switcher (at least one of ⌃⌥⌘), so a plain
+    /// letter can never become a hotkey that eats typing.
+    static func loadPark(from defaults: UserDefaults = .standard) -> Shortcut {
+        load(parkKey, default: .defaultPark, from: defaults)
+    }
+
+    func saveAsPark(to defaults: UserDefaults = .standard) {
+        save(Self.parkKey, to: defaults)
+    }
+
+    private static func load(_ key: String, default fallback: Shortcut, from defaults: UserDefaults) -> Shortcut {
+        guard let data = defaults.data(forKey: key),
+              let shortcut = try? JSONDecoder().decode(Shortcut.self, from: data),
+              shortcut.isValidForSwitcher else { return fallback }
+        return shortcut
+    }
+
+    private func save(_ key: String, to defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: key) }
     }
 }

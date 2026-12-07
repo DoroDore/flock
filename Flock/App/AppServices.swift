@@ -7,13 +7,21 @@ final class AppServices {
     let tracker = WindowTracker()
     let tags = TagStore()
     let identity: WindowIdentity
+    let perch = PerchStore()
+    let parker: Parker
     let switcher: SwitcherController
+    let perchPanel: PerchPanelController
     lazy var settings = SettingsWindowController(hotkey: switcher.hotkey)
     let tagEditor = TagEditorWindowController()
 
     init() {
         identity = WindowIdentity(tags: tags)
-        switcher = SwitcherController(tracker: tracker, identity: identity, shortcut: .loadSwitcher())
+        parker = Parker(store: perch, tracker: tracker)
+        switcher = SwitcherController(tracker: tracker, identity: identity, parker: parker,
+                                      shortcut: .loadSwitcher(), parkShortcut: .loadPark())
+        let switcher = switcher
+        perchPanel = PerchPanelController(store: perch, parker: parker, tracker: tracker,
+                                          makeMember: { switcher.member(for: $0) })
     }
 
     func start() {
@@ -23,20 +31,37 @@ final class AppServices {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
         pruneStaleWindowTags()
         tracker.onWindowRemoved = { [weak self] window in
-            guard let self, let bundleID = window.bundleID else { return }
+            guard let self else { return }
+            self.parker.windowRemoved(window)
+            guard let bundleID = window.bundleID else { return }
             let scope = TagScope.window(bundleID: bundleID, windowID: window.id)
             if self.tags.tag(for: scope) != nil { self.tags.set(nil, for: scope) }
         }
+        tracker.onWindowAdded = { [weak self] in self?.parker.windowAdded($0) }
+        tracker.onWindowMoved = { [weak self] in self?.parker.windowMoved($0) }
+        tracker.onWindowMinimizedChanged = { [weak self] in self?.parker.windowMinimizedChanged($0) }
+        tracker.onWindowTitleChanged = { [weak self] in self?.parker.windowTitleChanged($0) }
+        tracker.onWindowFocused = { [weak self] in self?.parker.windowFocused($0) }
+        switcher.onPark = { [weak self] in self?.parker.parkFrontmost() }
+
         tracker.start()
+        parker.start()
+        perchPanel.start()
         switcher.start()
     }
 
-    func stop() {
+    /// - Parameter restoringParked: put every parked window back first. True
+    ///   on quit. False when Accessibility was revoked: then nothing can be
+    ///   moved, so the perch stays saved and is restored on the next start.
+    func stop(restoringParked: Bool) {
         // Close windows bound to these services (they'd point at a stopped
         // tap and tracker if permission comes back).
         settings.close()
         tagEditor.close()
         switcher.stop()
+        if restoringParked { parker.restoreAll() }
+        perchPanel.stop()
+        parker.stop()
         tracker.stop()
     }
 

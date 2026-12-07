@@ -43,6 +43,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             hint.isEnabled = false
             menu.addItem(hint)
             menu.addItem(.separator())
+            let park = item("Park Window  \(services.switcher.hotkey.parkShortcut?.displayString ?? "")",
+                            #selector(parkWindow))
+            menu.addItem(park)
+            let count = services.perch.items.count
+            let restoreAll = item(count > 0 ? "Bring Back All Parked (\(count))" : "Bring Back All Parked",
+                                  #selector(restoreAll))
+            restoreAll.isEnabled = count > 0
+            menu.addItem(restoreAll)
+            menu.addItem(.separator())
             menu.addItem(tagMenu(services))
         } else {
             menu.addItem(item("Grant Accessibility Permission…", #selector(openOnboarding)))
@@ -122,6 +131,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         services.editTag(for: window)
     }
 
+    /// The menu doesn't activate Flock, so the frontmost window is still
+    /// the one you were in.
+    @objc private func parkWindow() { servicesProvider()?.parker.parkFrontmost() }
+    @objc private func restoreAll() { servicesProvider()?.parker.restoreAll(activate: true) }
     @objc private func openSettings() { servicesProvider()?.settings.show() }
     @objc private func openOnboarding() { showOnboarding() }
     @objc private func quit() { NSApp.terminate(nil) }

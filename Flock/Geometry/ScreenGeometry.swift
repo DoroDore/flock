@@ -41,4 +41,11 @@ enum ScreenGeometry {
         let height = primaryScreenHeight
         return NSScreen.screens.map { flip($0.visibleFrame, primaryScreenHeight: height) }
     }
+
+    /// Each display's full frame (including menu bar and Dock), in AX space.
+    @MainActor
+    static func displayFramesInAXSpace() -> [CGRect] {
+        let height = primaryScreenHeight
+        return NSScreen.screens.map { flip($0.frame, primaryScreenHeight: height) }
+    }
 }

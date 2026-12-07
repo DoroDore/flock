@@ -120,6 +120,34 @@ struct AXElement: Hashable {
         return CGRect(origin: position, size: size)
     }
 
+    /// Full-screen windows live in their own Space and can't be moved.
+    var isFullScreen: Bool { attribute("AXFullScreen") ?? false }
+
+    @discardableResult
+    func setPosition(_ point: CGPoint) -> AXError {
+        var point = point
+        guard let value = AXValueCreate(.cgPoint, &point) else { return .failure }
+        return set(kAXPositionAttribute, value)
+    }
+
+    @discardableResult
+    func setSize(_ size: CGSize) -> AXError {
+        var size = size
+        guard let value = AXValueCreate(.cgSize, &size) else { return .failure }
+        return set(kAXSizeAttribute, value)
+    }
+
+    /// Moves and resizes a window. Size, position, then size again: some
+    /// apps clamp a size that doesn't fit at the old position, and others
+    /// clamp a position that doesn't fit at the old size.
+    @discardableResult
+    func setFrame(_ frame: CGRect) -> AXError {
+        setSize(frame.size)
+        let moved = setPosition(frame.origin)
+        if size != frame.size { setSize(frame.size) }
+        return moved
+    }
+
     var windowID: CGWindowID? {
         var id: CGWindowID = 0
         return _AXUIElementGetWindow(ref, &id) == .success && id != 0 ? id : nil
