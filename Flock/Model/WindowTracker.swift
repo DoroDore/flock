@@ -339,7 +339,7 @@ final class WindowTracker {
             PairDetector.Window(id: $0.id, frame: $0.frame)
         }
         let screens = ScreenGeometry.visibleFramesInAXSpace()
-        var newPairs = PairDetector.detectPairs(windows: candidates, screens: screens)
+        var newPairs = PairDetector.detectPairs(windows: candidates, screens: screens, previous: pairs)
 
         // Keep pairs that are both on another Space: switching away from a
         // tiled pair shouldn't unlink it.

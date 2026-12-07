@@ -1,15 +1,26 @@
 import AppKit
 
-/// One card in the switcher.
+/// One card in the switcher: a single window, or a tiled pair.
 struct SwitcherItem: Identifiable {
-    let id: CGWindowID
-    let window: TrackedWindow
-    let icon: NSImage
-    /// Window title, without Chrome's " - Google Chrome - Profile" suffix.
-    let title: String
-    /// The line under the title: a tag name, the Chrome profile, or the app.
-    let subtitle: String
-    let tagColor: NSColor?
+    /// One window shown on a card.
+    struct Member {
+        let window: TrackedWindow
+        let icon: NSImage
+        /// Window title, without Chrome's " - Google Chrome - Profile" suffix.
+        let title: String
+        /// A tag name, the Chrome profile, or the app.
+        let subtitle: String
+        let tagColor: NSColor?
+    }
+
+    let entry: SwitcherEntry
+    /// One member, or two for a pair (left first, as on screen).
+    let members: [Member]
+
+    /// Each window has at most one card, so the focused window's ID is unique.
+    var id: CGWindowID { entry.focusID }
+    var isPair: Bool { members.count == 2 }
+    var isDimmed: Bool { members.allSatisfy { $0.window.isMinimized || $0.window.isAppHidden } }
 }
 
 /// What the panel shows. Published so SwiftUI redraws on change.
@@ -31,8 +42,8 @@ final class SwitcherController {
     private let tracker: WindowTracker
     private let identity: WindowIdentity
     private let model = SwitcherModel()
-    private lazy var panel = SwitcherPanel(model: model) { [weak self] index in
-        self?.clicked(index)
+    private lazy var panel = SwitcherPanel(model: model) { [weak self] index, windowID in
+        self?.clicked(index, windowID: windowID)
     }
 
     private var selection: SwitcherSelection?
@@ -69,7 +80,8 @@ final class SwitcherController {
         // notification was missed.
         let currentIsFirst = tracker.refreshFrontmost()
 
-        let items = tracker.orderedWindows.map(makeItem)
+        let entries = SwitcherEntry.build(mruOrder: tracker.orderedWindows.map(\.id), pairs: tracker.pairs)
+        let items = entries.compactMap(makeItem)
         guard !items.isEmpty else {
             hotkey.resetState()
             return
@@ -94,19 +106,40 @@ final class SwitcherController {
         showPanel()
     }
 
-    private func commit() {
+    /// - Parameter focusOverride: for a pair, which of its two windows
+    ///   should end up focused (set when you click one half of the card).
+    private func commit(focusOverride: CGWindowID? = nil) {
         guard let selection, selection.index < model.items.count else { return close() }
-        let window = model.items[selection.index].window
+        let item = model.items[selection.index]
         close()
-        WindowActivator.activate(window)
-        tracker.noteActivated(window.id)
+        WindowActivator.cancelPending()
+
+        switch item.entry {
+        case let .single(id):
+            guard let window = tracker.windows[id] else { return }
+            WindowActivator.activate(window)
+            tracker.noteActivated(id)
+
+        case let .pair(target, partner, _, _):
+            // Focus the window you clicked, else the one you used last.
+            let focus = focusOverride.flatMap { item.entry.windowIDs.contains($0) ? $0 : nil } ?? target
+            let other = focus == target ? partner : target
+            guard let focusWindow = tracker.windows[focus] else { return }
+            if let otherWindow = tracker.windows[other] {
+                WindowActivator.activatePair(focus: focusWindow, partner: otherWindow)
+                tracker.noteActivated(other)
+            } else {
+                WindowActivator.activate(focusWindow)
+            }
+            tracker.noteActivated(focus)
+        }
     }
 
-    private func clicked(_ index: Int) {
+    private func clicked(_ index: Int, windowID: CGWindowID?) {
         guard selection != nil else { return }
         selection?.select(index)
         hotkey.resetState()
-        commit()
+        commit(focusOverride: windowID)
     }
 
     private func close() {
@@ -134,12 +167,17 @@ final class SwitcherController {
 
     // MARK: Items
 
-    private func makeItem(_ window: TrackedWindow) -> SwitcherItem {
+    private func makeItem(_ entry: SwitcherEntry) -> SwitcherItem? {
+        let members = entry.windowIDs.compactMap { tracker.windows[$0] }.map(makeMember)
+        guard members.count == entry.windowIDs.count else { return nil }
+        return SwitcherItem(entry: entry, members: members)
+    }
+
+    private func makeMember(_ window: TrackedWindow) -> SwitcherItem.Member {
         let identity = identity.describe(window)
         let icon = NSRunningApplication(processIdentifier: window.pid)?.icon
             ?? NSWorkspace.shared.icon(for: .application)
-        return SwitcherItem(
-            id: window.id,
+        return SwitcherItem.Member(
             window: window,
             icon: icon,
             title: identity.title.isEmpty ? window.appName : identity.title,

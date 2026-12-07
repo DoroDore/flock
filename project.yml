@@ -47,6 +47,7 @@ targets:
       - Flock/Switcher/Shortcut.swift
       - Flock/Switcher/SwitcherKeyLogic.swift
       - Flock/Switcher/SwitcherSelection.swift
+      - Flock/Switcher/SwitcherEntries.swift
       - Flock/Identity/ChromeProfileResolver.swift
       - Flock/Identity/TagStore.swift
     settings:

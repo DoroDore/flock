@@ -217,3 +217,38 @@ final class ShortcutTests: XCTestCase {
         XCTAssertEqual(Shortcut.loadSwitcher(from: defaults), custom)
     }
 }
+
+final class SwitcherEntryTests: XCTestCase {
+    func testNoPairsGivesOneCardPerWindow() {
+        XCTAssertEqual(SwitcherEntry.build(mruOrder: [3, 1, 2], pairs: []),
+                       [.single(3), .single(1), .single(2)])
+    }
+
+    func testPairTakesItsMostRecentWindowsPlace() {
+        // MRU: 5, 2, 9, 1 with 1+2 tiled (1 on the left). The pair sits where
+        // 2 was (more recent than 1), targets 2, and 1 has no card of its own.
+        let entries = SwitcherEntry.build(mruOrder: [5, 2, 9, 1], pairs: [WindowPair(left: 1, right: 2)])
+        XCTAssertEqual(entries, [.single(5), .pair(target: 2, partner: 1, left: 1, right: 2), .single(9)])
+    }
+
+    func testCurrentWindowInPairMakesThePairFirst() {
+        let entries = SwitcherEntry.build(mruOrder: [1, 7, 2], pairs: [WindowPair(left: 1, right: 2)])
+        XCTAssertEqual(entries.first, .pair(target: 1, partner: 2, left: 1, right: 2))
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.first?.focusID, 1)
+        XCTAssertEqual(entries.first?.windowIDs, [1, 2])
+    }
+
+    func testTwoPairs() {
+        let pairs = [WindowPair(left: 1, right: 2), WindowPair(left: 3, right: 4)]
+        let entries = SwitcherEntry.build(mruOrder: [4, 1, 3, 2], pairs: pairs)
+        XCTAssertEqual(entries, [.pair(target: 4, partner: 3, left: 3, right: 4),
+                                 .pair(target: 1, partner: 2, left: 1, right: 2)])
+    }
+
+    func testPairWithMissingPartnerFallsBackToSingle() {
+        // A stale pair whose partner is gone from the list.
+        XCTAssertEqual(SwitcherEntry.build(mruOrder: [1, 5], pairs: [WindowPair(left: 1, right: 2)]),
+                       [.single(1), .single(5)])
+    }
+}

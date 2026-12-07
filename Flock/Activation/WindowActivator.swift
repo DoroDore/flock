@@ -13,30 +13,93 @@ import ApplicationServices
 /// forward *its* last key window, which may not be the one we want.
 @MainActor
 enum WindowActivator {
-    static func activate(_ window: TrackedWindow) {
-        guard let app = NSRunningApplication(processIdentifier: window.pid) else { return }
+    /// Brings both windows of a tiled pair forward and leaves `focus` focused.
+    ///
+    /// The partner goes first, so it ends up just below the focused window
+    /// and above everything else. With two different apps, the focused app is
+    /// activated only after macOS confirms the partner's app is frontmost:
+    /// activation is asynchronous, and doing both at once can let the
+    /// partner's activation land last and steal focus. That ordering can
+    /// show as a brief flash.
+    /// Bumped by every switch. A pair activation still waiting for its
+    /// partner's app checks it before finishing, so a newer switch wins.
+    private static var generation = 0
 
-        if app.isHidden { app.unhide() }
-        if window.isMinimized {
-            window.element.set(kAXMinimizedAttribute, kCFBooleanFalse)
+    /// Call before every switch: any pair activation still in progress
+    /// gives up instead of taking focus back later.
+    static func cancelPending() {
+        generation += 1
+    }
+
+    static func activatePair(focus: TrackedWindow, partner: TrackedWindow) {
+        generation += 1
+        let myGeneration = generation
+        if focus.pid == partner.pid {
+            // Same app: one activation, two raises (partner first).
+            prepare(partner)
+            raise(partner)
+            activate(focus)
+            return
         }
 
+        var observer: NSObjectProtocol?
+        var finished = false
+        let finish = {
+            guard !finished else { return }
+            finished = true
+            if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+            // You've switched somewhere else meanwhile: don't steal focus back.
+            guard myGeneration == generation else { return }
+            activate(focus)
+        }
+        observer = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.processIdentifier == partner.pid else { return }
+            MainActor.assumeIsolated { finish() }
+        }
+        activate(partner, followUp: false)
+        // If the partner's app is already frontmost (no notification comes)
+        // or macOS is slow, don't wait forever.
+        let alreadyFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == partner.pid
+        DispatchQueue.main.asyncAfter(deadline: .now() + (alreadyFront ? 0.03 : 0.25)) { finish() }
+    }
+
+    static func activate(_ window: TrackedWindow, followUp: Bool = true) {
+        guard let app = NSRunningApplication(processIdentifier: window.pid) else { return }
+
+        prepare(window)
+
         let axApp = AXElement.application(pid: window.pid)
-        axApp.set(kAXFrontmostAttribute, kCFBooleanTrue)
-        app.activate()
+        let frontmost = axApp.set(kAXFrontmostAttribute, kCFBooleanTrue)
+        let activated = app.activate()
 
         raise(window)
+        Log.activation.debug("activate \(window.label, privacy: .public): AXFrontmost \(frontmost.rawValue), activate() \(activated)")
 
         // Some apps reorder their windows a moment after activating. Raise
         // once more after that settles, if focus didn't land where we wanted.
+        guard followUp else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             if axApp.focusedWindow != window.element { raise(window) }
         }
     }
 
+    /// Unhides the app and unminimizes the window, if needed.
+    private static func prepare(_ window: TrackedWindow) {
+        if let app = NSRunningApplication(processIdentifier: window.pid), app.isHidden { app.unhide() }
+        if window.isMinimized {
+            window.element.set(kAXMinimizedAttribute, kCFBooleanFalse)
+        }
+    }
+
     private static func raise(_ window: TrackedWindow) {
-        window.element.set(kAXMainAttribute, kCFBooleanTrue)
-        window.element.set(kAXFocusedAttribute, kCFBooleanTrue)
-        window.element.perform(kAXRaiseAction)
+        let main = window.element.set(kAXMainAttribute, kCFBooleanTrue)
+        let focused = window.element.set(kAXFocusedAttribute, kCFBooleanTrue)
+        let raised = window.element.perform(kAXRaiseAction)
+        if main != .success || raised != .success {
+            Log.activation.notice("raise \(window.label, privacy: .public): main \(main.rawValue), focused \(focused.rawValue), raise \(raised.rawValue)")
+        }
     }
 }

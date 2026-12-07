@@ -74,6 +74,52 @@ final class PairDetectorTests: XCTestCase {
         XCTAssertEqual(pairs, [WindowPair(left: 1, right: 2)])
     }
 
+    func testEstablishedPairsSurviveStackedTiles() {
+        // Pairs 1+2 and 3+4 are stacked on the same halves. Any left/right
+        // combination fits the geometry, so the previous pairing must win
+        // even when MRU order would suggest 1+4 and 3+2.
+        let windows = [win(1, 0, 33, 756, 949), win(4, 756, 33, 756, 949),
+                       win(3, 0, 33, 756, 949), win(2, 756, 33, 756, 949)]
+        let previous = [WindowPair(left: 1, right: 2), WindowPair(left: 3, right: 4)]
+        let pairs = PairDetector.detectPairs(windows: windows, screens: [laptop], previous: previous)
+        XCTAssertEqual(Set(pairs), Set(previous))
+    }
+
+    func testNewWindowTiledOverAHalfTakesItOver() {
+        // 1|2 were paired. Window 3 is newly tiled on the right, covering 2.
+        let pairs = PairDetector.detectPairs(
+            windows: [win(3, 756, 33, 756, 949), win(1, 0, 33, 756, 949), win(2, 756, 33, 756, 949)],
+            screens: [laptop], previous: [WindowPair(left: 1, right: 2)])
+        XCTAssertEqual(pairs, [WindowPair(left: 1, right: 3)])
+    }
+
+    func testNewWindowOverStackedPairsOnlyReplacesTheTopOne() {
+        // Pairs 1|2 (on top) and 3|4 (behind). New window 5 tiled on the
+        // right covers 2. Expect 1+5, and 3+4 untouched.
+        let windows = [win(5, 756, 33, 756, 949), win(1, 0, 33, 756, 949), win(2, 756, 33, 756, 949),
+                       win(3, 0, 33, 756, 949), win(4, 756, 33, 756, 949)]
+        let previous = [WindowPair(left: 1, right: 2), WindowPair(left: 3, right: 4)]
+        let pairs = PairDetector.detectPairs(windows: windows, screens: [laptop], previous: previous)
+        XCTAssertEqual(Set(pairs), [WindowPair(left: 1, right: 5), WindowPair(left: 3, right: 4)])
+    }
+
+    func testOlderUnpairedWindowDoesNotBreakAPair() {
+        // Window 3 sits behind on the right but is older than 2: keep 1+2.
+        let pairs = PairDetector.detectPairs(
+            windows: [win(1, 0, 33, 756, 949), win(2, 756, 33, 756, 949), win(3, 756, 33, 756, 949)],
+            screens: [laptop], previous: [WindowPair(left: 1, right: 2)])
+        XCTAssertEqual(pairs, [WindowPair(left: 1, right: 2)])
+    }
+
+    func testPreviousPairThatNoLongerFitsIsDropped() {
+        // 2 was resized to a third of the height: 1+2 no longer fits, and 1
+        // pairs with the next-best window instead.
+        let pairs = PairDetector.detectPairs(
+            windows: [win(1, 0, 33, 756, 949), win(2, 756, 33, 756, 300), win(3, 756, 33, 756, 949)],
+            screens: [laptop], previous: [WindowPair(left: 1, right: 2)])
+        XCTAssertEqual(pairs, [WindowPair(left: 1, right: 3)])
+    }
+
     func testTwoPairsOnTwoDisplays() {
         // External 1920x1080 display to the LEFT of and above the laptop,
         // so its AX coordinates are negative in both x and y.

@@ -15,7 +15,9 @@ final class SwitcherPanel {
 
     var isVisible: Bool { panel.isVisible }
 
-    init(model: SwitcherModel, onClick: @escaping (Int) -> Void) {
+    /// `onClick(index, windowID)`: windowID is set when you click one half of
+    /// a pair card, to choose which of its windows gets focus.
+    init(model: SwitcherModel, onClick: @escaping (Int, CGWindowID?) -> Void) {
         self.model = model
         hosting = FirstMouseHostingView(rootView: SwitcherView(model: model, onClick: onClick))
         // We size the panel ourselves (see show()); don't let SwiftUI grow it.
@@ -70,7 +72,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 
 struct SwitcherView: View {
     @ObservedObject var model: SwitcherModel
-    let onClick: (Int) -> Void
+    let onClick: (Int, CGWindowID?) -> Void
     var columns = 1
 
     static let cardWidth: CGFloat = 148
@@ -95,10 +97,10 @@ struct SwitcherView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVGrid(columns: grid, spacing: Self.spacing) {
                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                        SwitcherCard(item: item, isSelected: index == model.selectedIndex)
-                            .contentShape(Rectangle())
-                            .onTapGesture { onClick(index) }
-                            .id(item.id)
+                        SwitcherCard(item: item, isSelected: index == model.selectedIndex) { windowID in
+                            onClick(index, windowID)
+                        }
+                        .id(item.id)
                     }
                 }
                 .padding(Self.padding)
@@ -123,40 +125,18 @@ struct SwitcherView: View {
 struct SwitcherCard: View {
     let item: SwitcherItem
     let isSelected: Bool
-
-    private var isDimmed: Bool { item.window.isMinimized || item.window.isAppHidden }
+    /// Called with the clicked window for a pair (left or right half), nil for a single.
+    let onClick: (CGWindowID?) -> Void
 
     var body: some View {
         VStack(spacing: 6) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(nsImage: item.icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 64, height: 64)
-                if isDimmed {
-                    Image(systemName: item.window.isMinimized ? "minus.circle.fill" : "eye.slash.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.white, .gray)
-                        .offset(x: 4, y: 4)
-                }
+            if item.isPair {
+                pairIcons
+            } else {
+                singleIcon(item.members[0])
             }
-            .opacity(isDimmed ? 0.6 : 1)
-
-            Text(item.title)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .top)
-
-            HStack(spacing: 4) {
-                if let color = item.tagColor {
-                    Circle().fill(Color(nsColor: color)).frame(width: 7, height: 7)
-                }
-                Text(item.subtitle)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            titles
+            subtitle
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 10)
@@ -165,10 +145,116 @@ struct SwitcherCard: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(isSelected ? Color.accentColor.opacity(0.35) : Color.clear)
         )
-        .overlay(alignment: .top) {
-            // A thin bar in the tag color, so tagged windows stand out.
-            if let color = item.tagColor {
-                Capsule().fill(Color(nsColor: color)).frame(width: 36, height: 3).padding(.top, 3)
+        .overlay(alignment: .top) { tagBars }
+        .contentShape(Rectangle())
+        .overlay { clickTargets }
+    }
+
+    // MARK: Icons
+
+    private func singleIcon(_ member: SwitcherItem.Member) -> some View {
+        let dimmed = member.window.isMinimized || member.window.isAppHidden
+        return ZStack(alignment: .bottomTrailing) {
+            Image(nsImage: member.icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 64, height: 64)
+            if dimmed {
+                Image(systemName: member.window.isMinimized ? "minus.circle.fill" : "eye.slash.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white, .gray)
+                    .offset(x: 4, y: 4)
+            }
+        }
+        .opacity(dimmed ? 0.6 : 1)
+    }
+
+    /// Two icons in a split frame, mirroring how the windows are tiled.
+    private var pairIcons: some View {
+        HStack(spacing: 2) {
+            ForEach(item.members, id: \.window.id) { member in
+                Image(nsImage: member.icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 44, height: 44)
+                    .frame(width: 54, height: 64)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(member.window.id == item.entry.focusID ? 0.14 : 0.06))
+                    )
+            }
+        }
+    }
+
+    // MARK: Text
+
+    @ViewBuilder
+    private var titles: some View {
+        if item.isPair {
+            // One line per window, left then right.
+            VStack(spacing: 1) {
+                ForEach(item.members, id: \.window.id) { member in
+                    Text(member.title)
+                        .font(.system(size: 11, weight: member.window.id == item.entry.focusID ? .semibold : .regular))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .top)
+        } else {
+            Text(item.members[0].title)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .top)
+        }
+    }
+
+    private var subtitle: some View {
+        HStack(spacing: 4) {
+            if item.isPair {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                Text("Tiled pair")
+            } else {
+                if let color = item.members[0].tagColor {
+                    Circle().fill(Color(nsColor: color)).frame(width: 7, height: 7)
+                }
+                Text(item.members[0].subtitle)
+            }
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+    }
+
+    /// Thin bars in each window's tag color: one centered bar for a single,
+    /// one over each half for a pair.
+    private var tagBars: some View {
+        HStack(spacing: 18) {
+            ForEach(item.members, id: \.window.id) { member in
+                if let color = member.tagColor {
+                    Capsule().fill(Color(nsColor: color)).frame(width: item.isPair ? 28 : 36, height: 3)
+                } else if item.isPair {
+                    Color.clear.frame(width: 28, height: 3)
+                }
+            }
+        }
+        .padding(.top, 3)
+    }
+
+    // MARK: Clicks
+
+    /// A single card is one target. A pair card splits down the middle, so
+    /// clicking a half focuses that window.
+    private var clickTargets: some View {
+        HStack(spacing: 0) {
+            if item.isPair {
+                ForEach(item.members, id: \.window.id) { member in
+                    Color.clear.contentShape(Rectangle()).onTapGesture { onClick(member.window.id) }
+                }
+            } else {
+                Color.clear.contentShape(Rectangle()).onTapGesture { onClick(nil) }
             }
         }
     }
