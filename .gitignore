@@ -4,3 +4,8 @@ build/
 DerivedData/
 .DS_Store
 xcuserdata/
+# Your own signing team (see Config/Signing.xcconfig)
+Config/Local.xcconfig
+# Local Claude Code settings
+.claude/settings.local.json
+*.xcuserstate

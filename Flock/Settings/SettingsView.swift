@@ -26,7 +26,7 @@ struct SettingsView: View {
         // reports no natural height, which collapses the window to its title bar.
         VStack(alignment: .leading, spacing: 12) {
             shortcutRow("Window switcher", $shortcut, default: .defaultSwitcher)
-            caption("Hold the modifier keys and press the key to cycle; add Shift to go backward. Release the modifiers to switch, or press Esc to cancel. The default is ⌥Tab, which leaves ⌘Tab free for Vorssaint.")
+            caption("Hold the modifier keys and press the key to cycle; add Shift to go backward. Release the modifiers to switch, or press Esc to cancel. The default is ⌥Tab, which leaves ⌘Tab to macOS.")
 
             Divider().padding(.vertical, 4)
 

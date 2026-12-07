@@ -438,7 +438,7 @@ final class Parker {
         }
         // A window coming out of the Dock can't be raised or focused until
         // it's all the way out (most of a second): until then its app's
-        // other windows win (Claude's main window over a popped-out one).
+        // other windows win (an app's main window over a popped-out one).
         let unminimizing = restored.filter { window in
             item.windows.contains { $0.windowID == window.id && $0.method != .corner }
         }.map(\.element)

@@ -4,7 +4,7 @@
 // catalog needs.
 //
 // Usage (from the repo root):
-//   swiftc -O -parse-as-library scripts/render-app-icon.swift Flock/Crane/CraneArt.swift -o build/render-app-icon \
+//   mkdir -p build && swiftc -O -parse-as-library scripts/render-app-icon.swift Flock/Crane/CraneArt.swift -o build/render-app-icon \
 //     && build/render-app-icon Flock/Assets.xcassets/AppIcon.appiconset
 import AppKit
 

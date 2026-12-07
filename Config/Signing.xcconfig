@@ -1,0 +1,18 @@
+// Code signing for Flock.
+//
+// By default Flock is signed ad hoc ("Sign to Run Locally"), so anyone can
+// build it without an Apple developer account. The catch: macOS ties the
+// Accessibility permission to an ad-hoc build's exact binary, so after every
+// rebuild you have to switch Flock off and on again in System Settings >
+// Privacy & Security > Accessibility.
+//
+// To keep the permission across rebuilds, sign with your own Apple
+// Development certificate (a free Apple ID works): copy
+// Local.xcconfig.example to Local.xcconfig and put your team ID in it.
+// Local.xcconfig is gitignored.
+
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

@@ -27,7 +27,7 @@ struct Shortcut: Codable, Equatable {
     static let rightArrowKeyCode: UInt16 = 124
     static let pKeyCode: UInt16 = 35
 
-    /// Option-Tab: Cmd-Tab stays free for Vorssaint's switcher.
+    /// Option-Tab: Cmd-Tab stays with macOS (or another switcher).
     static let defaultSwitcher = Shortcut(keyCode: tabKeyCode, modifiers: option, keyLabel: "Tab")
 
     /// Control-Option-P parks the frontmost window. Option alone would

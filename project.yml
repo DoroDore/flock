@@ -5,11 +5,13 @@ options:
   deploymentTarget:
     macOS: "14.0"
   createIntermediateGroups: true
+# Signing lives in Config/Signing.xcconfig: ad hoc by default, or your own
+# team from the gitignored Config/Local.xcconfig.
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
 settings:
   base:
-    DEVELOPMENT_TEAM: B3G85AZ4K5
-    CODE_SIGN_STYLE: Automatic
-    CODE_SIGN_IDENTITY: "Apple Development"
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: YES
     SWIFT_VERSION: "5.0"

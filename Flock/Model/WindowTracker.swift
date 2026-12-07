@@ -41,6 +41,27 @@ final class WindowTracker {
     private var unlockToken: NSObjectProtocol?
     private var pairCheck: DispatchWorkItem?
 
+    #if DEBUG
+    /// Debug builds only: launched with FLOCK_SCREENSHOT_MODE=1 in the
+    /// environment, Flock ignores every window that was already open when it
+    /// started, so the switcher and perch show only windows opened afterwards.
+    /// That's how the README screenshots are taken without real window titles.
+    /// FLOCK_SCREENSHOT_KEEP_APPS (comma-separated bundle IDs) exempts some
+    /// apps' open windows, for perching them where only their cranes show.
+    private let ignoredWindows: Set<CGWindowID> = {
+        let env = ProcessInfo.processInfo.environment
+        guard env["FLOCK_SCREENSHOT_MODE"] == "1" else { return [] }
+        let kept = Set((env["FLOCK_SCREENSHOT_KEEP_APPS"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(info.compactMap { entry -> CGWindowID? in
+            if let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
+               let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+               kept.contains(bundleID) { return nil }
+            return entry[kCGWindowNumber as String] as? CGWindowID
+        })
+    }()
+    #endif
+
     // MARK: Lifecycle
 
     func start() {
@@ -213,6 +234,9 @@ final class WindowTracker {
         // so the app check lives here too.
         guard Self.isTrackable(app), Self.isSwitchable(element),
               let id = element.windowID, windows[id] == nil else { return }
+        #if DEBUG
+        guard !ignoredWindows.contains(id) else { return }
+        #endif
         // Never track a window we can't observe: without its destroyed and
         // moved notifications it would linger as a ghost card. This is a
         // no-op if the app is already observed, and a retry if it wasn't.

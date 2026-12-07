@@ -1,0 +1,8 @@
+// Copy to Config/Local.xcconfig (gitignored) to sign with your own Apple
+// Development certificate, so the Accessibility permission survives rebuilds.
+// Your team ID is in Xcode > Settings > Accounts, or at
+// https://developer.apple.com/account under Membership details.
+
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = Apple Development
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

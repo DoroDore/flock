@@ -70,7 +70,7 @@ final class SwitcherKeyLogicTests: XCTestCase {
     func testWrongModifiersDoNotTrigger() {
         var l = logic()
         XCTAssertEqual(l.handle(.keyDown(keyCode: tab, flags: 0)), .pass)        // plain Tab
-        XCTAssertEqual(l.handle(.keyDown(keyCode: tab, flags: cmd)), .pass)      // Cmd-Tab is Vorssaint's
+        XCTAssertEqual(l.handle(.keyDown(keyCode: tab, flags: cmd)), .pass)      // Cmd-Tab is left alone
         XCTAssertEqual(l.handle(.keyDown(keyCode: tab, flags: opt | cmd)), .pass)
         XCTAssertFalse(l.isActive)
     }
