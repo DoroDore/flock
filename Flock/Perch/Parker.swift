@@ -211,14 +211,15 @@ final class Parker {
 
         // Keep them out of Mission Control. An app whose windows will all
         // be parked is hidden; a window whose app keeps others open is
-        // minimized instead, with its app hidden for that moment.
+        // minimized instead, with its app hidden for that moment (unless
+        // that's turned off in Settings).
         let everywhere = Self.windowsOnSpacesByOwner()
         let pids = Set(members.map(\.pid))
         let hideApps = pids.filter { allParked($0, everywhere: everywhere) && !Self.isFinder($0) }
         let displays = ScreenGeometry.displayFramesInAXSpace()
         var tuck: [TrackedWindow] = []
         let parked = members.compactMap { member -> ParkedWindow? in
-            if !member.isMinimized, !hideApps.contains(member.pid) {
+            if Self.keepsOutOfMissionControl, !member.isMinimized, !hideApps.contains(member.pid) {
                 tuck.append(member)
                 return Self.record(member, .tucked)
             }
@@ -245,6 +246,15 @@ final class Parker {
             let next = nextWindow(skipping: skipping)
             minimizeUnseen(tuck) { [weak self] in self?.focus(next) }
         }
+    }
+
+    /// The "Keep parked windows out of Mission Control" setting (on unless
+    /// turned off). Off, a window whose app keeps others open is tucked
+    /// into a corner like the rest: it can fly back from its crane, but
+    /// Mission Control makes room for it.
+    static let keepOutOfMissionControlKey = "keepParkedWindowsOutOfMissionControl"
+    private static var keepsOutOfMissionControl: Bool {
+        UserDefaults.standard.object(forKey: keepOutOfMissionControlKey) as? Bool ?? true
     }
 
     /// Whether every window the app has on any Space is parked: not just
@@ -467,7 +477,6 @@ final class Parker {
                 // Move notifications arrive later, on the main run loop, and
                 // by then the window is no longer parked: they're ignored.
                 store.forget(windowID: parked.windowID)
-                headStarts.remove(parked.windowID)
                 restored.append(window)
                 continue
             }
@@ -523,104 +532,6 @@ final class Parker {
         if let app, app.isHidden { app.unhide() }
         parkedAt[parked.windowID] = nil
         return tracker.refresh(window.id)
-    }
-
-    /// Gets an item's minimized windows ready to come back from the perch
-    /// the way corner-parked ones do, under paper flying from the crane.
-    /// Unminimizing always plays the Dock's animation, so each is first
-    /// moved (while still in the Dock) to a corner: the animation then
-    /// heads off the edge of the screen, mostly out of sight.
-    func unminimizeIntoCorner(_ item: PerchItem) {
-        let displays = ScreenGeometry.displayFramesInAXSpace()
-        for parked in item.windows where parked.method == .tucked {
-            guard let window = tracker.windows[parked.windowID],
-                  let display = ParkGeometry.display(for: parked.frame, displays: displays),
-                  let corner = ParkGeometry.cornerOrigins(size: parked.frame.size, display: display,
-                                                          otherDisplays: displays.filter { $0 != display }).first,
-                  window.element.setPosition(corner) == .success else { continue }
-            // It shows its app, if Flock hid it: its other parked windows
-            // are pulled into view, and go back to their corners.
-            if NSRunningApplication(processIdentifier: parked.pid)?.isHidden == true || hiddenByFlock.contains(parked.pid) {
-                unhidingForRestore.insert(parked.pid)
-            }
-            guard window.element.set(kAXMinimizedAttribute, kCFBooleanFalse) == .success else {
-                window.element.setPosition(parked.frame.origin)
-                continue
-            }
-            store.updateMethod(.corner, windowID: parked.windowID)
-        }
-    }
-
-    // MARK: Head start
-
-    /// Coming out of the Dock takes macOS most of a second, so the perch
-    /// starts it when you rest the pointer on a crane: by the time you
-    /// click, the window is waiting in its corner. If you don't click, it
-    /// goes back into the Dock, out of sight.
-    private static let outOfDockTimeout: TimeInterval = 1.0
-    private var headStarts: Set<CGWindowID> = []
-
-    /// Starts bringing an item's minimized windows out into their corners.
-    func startBringingOut(_ item: PerchItem) {
-        let tucked = item.windows.filter { $0.method == .tucked }.map(\.windowID)
-        guard !tucked.isEmpty else { return }
-        unminimizeIntoCorner(item)
-        for id in tucked where store.item(containing: id)?.windows.first(where: { $0.windowID == id })?.method == .corner {
-            headStarts.insert(id)
-        }
-    }
-
-    /// Calls `then` once every window of these items is out of the Dock
-    /// (or after a second, whatever happens).
-    func whenOutOfDock(_ items: [PerchItem], then done: @escaping () -> Void) {
-        let elements = items.flatMap(\.windows).filter { $0.method == .corner }
-            .compactMap { tracker.windows[$0.windowID]?.element }
-        Self.poll(Self.outOfDockTimeout, { elements.allSatisfy { !$0.isMinimized } }) { _ in done() }
-    }
-
-    /// Puts windows given a head start back into the Dock, unseen: you
-    /// didn't click their crane after all.
-    func cancelHeadStart(_ item: PerchItem) {
-        let ids = item.windows.map(\.windowID).filter { headStarts.contains($0) }
-        headStarts.subtract(ids)
-        let windows = ids.compactMap { id -> (ParkedWindow, TrackedWindow)? in
-            guard let parked = store.item(containing: id)?.windows.first(where: { $0.windowID == id }),
-                  parked.method == .corner, let window = tracker.windows[id] else { return nil }
-            return (parked, window)
-        }
-        guard !windows.isEmpty else { return }
-        // Wait until it's all the way out: it can't go back mid-animation.
-        whenOutOfDock([item]) { [weak self] in
-            guard let self else { return }
-            let everywhere = Self.windowsOnSpacesByOwner()
-            var tuck: [TrackedWindow] = []
-            for pid in Set(windows.map(\.0.pid)) {
-                let mine = windows.filter { $0.0.pid == pid && self.store.isParked($0.0.windowID) }
-                if allParked(pid, everywhere: everywhere), !Self.isFinder(pid) {
-                    // Its app showed when it came out; hide it again instead.
-                    hideForParking(pid)
-                } else {
-                    for (parked, window) in mine {
-                        store.updateMethod(.tucked, windowID: parked.windowID)
-                        tuck.append(window)
-                    }
-                }
-            }
-            guard !tuck.isEmpty else { return }
-            // Hiding the app moves focus, so put it back after.
-            let front = NSWorkspace.shared.frontmostApplication.flatMap {
-                AXElement.application(pid: $0.processIdentifier).focusedWindow?.windowID
-            }.flatMap { self.tracker.windows[$0] }
-            minimizeUnseen(tuck) { [weak self] in
-                guard let self else { return }
-                // Minimized in the corner; it should come out of the Dock
-                // to where it was, if it comes back that way.
-                for (parked, window) in windows where window.element.isMinimized {
-                    window.element.setPosition(parked.frame.origin)
-                }
-                if let front, !store.isParked(front.id) { WindowActivator.activate(front) }
-            }
-        }
     }
 
     /// Restores the item a window belongs to.
@@ -747,8 +658,7 @@ final class Parker {
         let id = window.id, pid = window.pid
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.focusSettle) { [weak self] in
             guard let self, self.store.isParked(id) else { return }
-            // Coming out of the Dock ahead of a click can focus it too.
-            if self.headStarts.contains(id) || Date().timeIntervalSince(self.lastIncidental) < Self.incidentalWindow {
+            if Date().timeIntervalSince(self.lastIncidental) < Self.incidentalWindow {
                 Log.perch.info("focus passed to a parked window by macOS; moving on")
                 self.focusNext(skipping: [])
                 return

@@ -1,13 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Settings: the switcher and park shortcuts.
+/// Settings: the switcher and park shortcuts, and how parked windows hide.
 struct SettingsView: View {
     @State var shortcut: Shortcut
     @State var parkShortcut: Shortcut
     let onChange: (Shortcut) -> Void
     let onParkChange: (Shortcut) -> Void
     let onRecordingChange: (Bool) -> Void
+    @AppStorage(Parker.keepOutOfMissionControlKey) private var keepOutOfMissionControl = true
 
     /// The switcher is checked first, so an identical park shortcut would never fire.
     private var clashes: Bool {
@@ -47,6 +48,16 @@ struct SettingsView: View {
                  : "Moves the window you're in (with its partner, if it's tiled) to the perch at the top right. Click its crane to bring it back.")
                 .font(.caption)
                 .foregroundStyle(clashes ? Color.red : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider().padding(.vertical, 4)
+
+            Toggle("Keep parked windows out of Mission Control", isOn: $keepOutOfMissionControl)
+            Text(keepOutOfMissionControl
+                 ? "A parked window whose app has other windows open is minimized, so Mission Control doesn't make room for it. It comes back out of the Dock."
+                 : "A parked window whose app has other windows open is tucked into a corner. It flies back from its crane, but Mission Control makes room for it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
