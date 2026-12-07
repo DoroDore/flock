@@ -202,7 +202,12 @@ final class Parker {
             // Minimizing hides the app for a moment, which moves focus on, so
             // focus the next window after it's shown again. Pick it now, while its windows are in view.
             let next = nextWindow(skipping: skipping)
-            minimizeUnseen(tuck) { [weak self] in self?.focus(next) }
+            minimizeUnseen(tuck) { [weak self] in
+                // Brought straight back (the bring-back shortcut) before the
+                // minimize finished: leave focus on it.
+                guard let self, skipping.contains(where: self.store.isParked) else { return }
+                focus(next)
+            }
         }
     }
 

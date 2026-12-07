@@ -9,8 +9,10 @@ import Foundation
 /// - release Option → switch to the selected window
 /// - Esc → close without switching; Return → switch now
 ///
-/// It also watches for the park shortcut (default ⌃⌥P), a plain one-press
-/// hotkey that parks the frontmost window on the perch.
+/// It also watches for two plain one-press hotkeys: the park shortcut
+/// (default ⌃⌥P), which parks the frontmost window on the perch, and the
+/// bring-back shortcut (default ⌃⌥⇧P), which brings back the window parked
+/// most recently.
 struct SwitcherKeyLogic {
     enum Input: Equatable {
         /// `isRepeat`: an autorepeat from holding the key down.
@@ -26,6 +28,8 @@ struct SwitcherKeyLogic {
         case cancel
         /// The park shortcut was pressed (never while the switcher is open).
         case park
+        /// The bring-back shortcut was pressed (never while the switcher is open).
+        case restoreLast
     }
 
     struct Output: Equatable {
@@ -39,14 +43,17 @@ struct SwitcherKeyLogic {
     var shortcut: Shortcut
     /// nil turns the park hotkey off.
     var parkShortcut: Shortcut?
+    /// nil turns the bring-back hotkey off.
+    var restoreShortcut: Shortcut?
     private(set) var isActive = false
     /// Keys whose key-down we swallowed. Their key-ups get swallowed too, so
     /// no app sees a key-up without its key-down.
     private var swallowedKeys: Set<UInt16> = []
 
-    init(shortcut: Shortcut, parkShortcut: Shortcut? = nil) {
+    init(shortcut: Shortcut, parkShortcut: Shortcut? = nil, restoreShortcut: Shortcut? = nil) {
         self.shortcut = shortcut
         self.parkShortcut = parkShortcut
+        self.restoreShortcut = restoreShortcut
     }
 
     /// Closes the switcher from outside (for example, a mouse click picked a
@@ -92,14 +99,18 @@ struct SwitcherKeyLogic {
             return Output(swallow: true, action: .begin(backward: backward))
         }
 
-        // The park hotkey: exact modifiers, so ⌃⌥⇧P isn't ⌃⌥P.
-        if !isActive, let park = parkShortcut, keyCode == park.keyCode, flags == park.modifiers {
+        // The one-press hotkeys: exact modifiers, so ⌃⌥⇧P isn't ⌃⌥P. Park
+        // wins if both are set to the same keys.
+        let hotkeys: [(Shortcut?, Action)] = [(parkShortcut, .park), (restoreShortcut, .restoreLast)]
+        if !isActive, let action = hotkeys.first(where: { hotkey, _ in
+            hotkey.map { keyCode == $0.keyCode && flags == $0.modifiers } ?? false
+        })?.1 {
             if isRepeat {
-                // Holding it parks once; eat the repeats of our own press.
+                // Holding it acts once; eat the repeats of our own press.
                 return swallowedKeys.contains(keyCode) ? Output(swallow: true, action: nil) : .pass
             }
             swallowedKeys.insert(keyCode)
-            return Output(swallow: true, action: .park)
+            return Output(swallow: true, action: action)
         }
 
         guard isActive else {

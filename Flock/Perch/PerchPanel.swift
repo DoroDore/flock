@@ -360,6 +360,13 @@ final class PerchPanelController {
         restore([id], focus: windowID)
     }
 
+    /// Brings back the item parked most recently (the bring-back shortcut),
+    /// the same way as clicking its crane.
+    func restoreLast() {
+        guard let last = store.items.last else { return }
+        restore(last.id, windowID: nil)
+    }
+
     /// Brings items back from the perch, the reverse of parking: each crane
     /// unfolds as a sheet of paper flies out of it, grows and unfolds over
     /// where its window goes, and the window comes back under the sheet as

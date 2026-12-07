@@ -34,6 +34,10 @@ struct Shortcut: Codable, Equatable {
     /// steal a typed character (⌥P is π), and ⌃⌥ is free in most apps.
     static let defaultPark = Shortcut(keyCode: pKeyCode, modifiers: control | option, keyLabel: "P")
 
+    /// Control-Option-Shift-P brings back the window parked most recently:
+    /// the park shortcut, plus Shift.
+    static let defaultRestore = Shortcut(keyCode: pKeyCode, modifiers: control | option | shift, keyLabel: "P")
+
     /// The modifiers that must stay held while the switcher is open.
     var holdMask: UInt64 { modifiers & Self.holdModifiers }
 
@@ -54,6 +58,7 @@ struct Shortcut: Codable, Equatable {
 extension Shortcut {
     private static let switcherKey = "switcherShortcut"
     private static let parkKey = "parkShortcut"
+    private static let restoreKey = "restoreShortcut"
 
     static func loadSwitcher(from defaults: UserDefaults = .standard) -> Shortcut {
         load(switcherKey, default: .defaultSwitcher, from: defaults)
@@ -71,6 +76,14 @@ extension Shortcut {
 
     func saveAsPark(to defaults: UserDefaults = .standard) {
         save(Self.parkKey, to: defaults)
+    }
+
+    static func loadRestore(from defaults: UserDefaults = .standard) -> Shortcut {
+        load(restoreKey, default: .defaultRestore, from: defaults)
+    }
+
+    func saveAsRestore(to defaults: UserDefaults = .standard) {
+        save(Self.restoreKey, to: defaults)
     }
 
     private static func load(_ key: String, default fallback: Shortcut, from defaults: UserDefaults) -> Shortcut {

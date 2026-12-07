@@ -18,7 +18,8 @@ final class AppServices {
         identity = WindowIdentity(tags: tags)
         parker = Parker(store: perch, tracker: tracker)
         switcher = SwitcherController(tracker: tracker, identity: identity, parker: parker,
-                                      shortcut: .loadSwitcher(), parkShortcut: .loadPark())
+                                      shortcut: .loadSwitcher(), parkShortcut: .loadPark(),
+                                      restoreShortcut: .loadRestore())
         let switcher = switcher
         perchPanel = PerchPanelController(store: perch, parker: parker, tracker: tracker,
                                           makeMember: { switcher.member(for: $0) })
@@ -43,6 +44,7 @@ final class AppServices {
         tracker.onWindowTitleChanged = { [weak self] in self?.parker.windowTitleChanged($0) }
         tracker.onWindowFocused = { [weak self] in self?.parker.windowFocused($0) }
         switcher.onPark = { [weak self] in self?.parker.parkFrontmost() }
+        switcher.onRestoreLast = { [weak self] in self?.perchPanel.restoreLast() }
 
         tracker.start()
         parker.start()

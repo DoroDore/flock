@@ -28,9 +28,10 @@ final class HotkeyTap: @unchecked Sendable {
     private var thread: Thread?
     private var runLoop: CFRunLoop?
 
-    init(shortcut: Shortcut, parkShortcut: Shortcut? = nil) {
+    init(shortcut: Shortcut, parkShortcut: Shortcut? = nil, restoreShortcut: Shortcut? = nil) {
         state = OSAllocatedUnfairLock(initialState: State(
-            logic: SwitcherKeyLogic(shortcut: shortcut, parkShortcut: parkShortcut)))
+            logic: SwitcherKeyLogic(shortcut: shortcut, parkShortcut: parkShortcut,
+                                    restoreShortcut: restoreShortcut)))
     }
 
     /// While true, every event passes through untouched (used while the
@@ -58,6 +59,11 @@ final class HotkeyTap: @unchecked Sendable {
     var parkShortcut: Shortcut? {
         get { state.withLock { $0.logic.parkShortcut } }
         set { state.withLock { $0.logic.parkShortcut = newValue } }
+    }
+
+    var restoreShortcut: Shortcut? {
+        get { state.withLock { $0.logic.restoreShortcut } }
+        set { state.withLock { $0.logic.restoreShortcut = newValue } }
     }
 
     /// Ends a switch that was finished some other way (mouse click, panel

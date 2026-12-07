@@ -60,6 +60,8 @@ final class SwitcherController {
     let hotkey: HotkeyTap
     /// The park shortcut was pressed.
     var onPark: (() -> Void)?
+    /// The bring-back shortcut was pressed.
+    var onRestoreLast: (() -> Void)?
     private let tracker: WindowTracker
     private let identity: WindowIdentity
     private let parker: Parker
@@ -74,11 +76,11 @@ final class SwitcherController {
     private var localClickMonitor: Any?
 
     init(tracker: WindowTracker, identity: WindowIdentity, parker: Parker,
-         shortcut: Shortcut, parkShortcut: Shortcut) {
+         shortcut: Shortcut, parkShortcut: Shortcut, restoreShortcut: Shortcut) {
         self.tracker = tracker
         self.identity = identity
         self.parker = parker
-        hotkey = HotkeyTap(shortcut: shortcut, parkShortcut: parkShortcut)
+        hotkey = HotkeyTap(shortcut: shortcut, parkShortcut: parkShortcut, restoreShortcut: restoreShortcut)
         hotkey.onAction = { [weak self] action in self?.handle(action) }
     }
 
@@ -98,6 +100,7 @@ final class SwitcherController {
         case .commit: commit()
         case .cancel: close()
         case .park: onPark?()
+        case .restoreLast: onRestoreLast?()
         }
     }
 

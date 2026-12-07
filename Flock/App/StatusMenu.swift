@@ -46,6 +46,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                             #selector(parkWindow))
             menu.addItem(park)
             let count = services.perch.items.count
+            let last = item("Bring Back Last Parked  \(services.switcher.hotkey.restoreShortcut?.displayString ?? "")",
+                            #selector(restoreLast))
+            last.isEnabled = count > 0
+            menu.addItem(last)
             let restoreAll = item(count > 0 ? "Bring Back All Parked (\(count))" : "Bring Back All Parked",
                                   #selector(restoreAll))
             restoreAll.isEnabled = count > 0
@@ -133,6 +137,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     /// The menu doesn't activate Flock, so the frontmost window is still
     /// the one you were in.
     @objc private func parkWindow() { servicesProvider()?.parker.parkFrontmost() }
+    @objc private func restoreLast() { servicesProvider()?.perchPanel.restoreLast() }
     @objc private func restoreAll() { servicesProvider()?.parker.restoreAll(activate: true) }
     @objc private func openSettings() { servicesProvider()?.settings.show() }
     @objc private func openOnboarding() { showOnboarding() }

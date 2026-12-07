@@ -207,6 +207,49 @@ final class ParkKeyTests: XCTestCase {
     }
 }
 
+final class RestoreKeyTests: XCTestCase {
+    private let ctrlOptShift = Shortcut.control | Shortcut.option | Shortcut.shift
+
+    private func logic() -> SwitcherKeyLogic {
+        SwitcherKeyLogic(shortcut: .defaultSwitcher, parkShortcut: .defaultPark, restoreShortcut: .defaultRestore)
+    }
+
+    func testRestoreShortcutFiresOnceAndIsSwallowed() {
+        var keys = logic()
+        let down = keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOptShift))
+        XCTAssertEqual(down, SwitcherKeyLogic.Output(swallow: true, action: .restoreLast))
+        let repeated = keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOptShift, isRepeat: true))
+        XCTAssertEqual(repeated, SwitcherKeyLogic.Output(swallow: true, action: nil))
+        XCTAssertTrue(keys.handle(.keyUp(keyCode: Shortcut.pKeyCode, flags: ctrlOptShift)).swallow)
+    }
+
+    func testParkAndRestoreDontMixUp() {
+        var keys = logic()
+        XCTAssertEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: Shortcut.control | Shortcut.option)).action,
+                       .park)
+        _ = keys.handle(.keyUp(keyCode: Shortcut.pKeyCode, flags: 0))
+        XCTAssertEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOptShift)).action, .restoreLast)
+    }
+
+    func testParkWinsWhenBothAreTheSame() {
+        var keys = SwitcherKeyLogic(shortcut: .defaultSwitcher, parkShortcut: .defaultPark,
+                                    restoreShortcut: .defaultPark)
+        XCTAssertEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: Shortcut.control | Shortcut.option)).action,
+                       .park)
+    }
+
+    func testNoRestoreWhileSwitching() {
+        var keys = logic()
+        _ = keys.handle(.keyDown(keyCode: Shortcut.tabKeyCode, flags: Shortcut.option))
+        XCTAssertNotEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOptShift)).action, .restoreLast)
+    }
+
+    func testRestoreCanBeTurnedOff() {
+        var keys = SwitcherKeyLogic(shortcut: .defaultSwitcher, parkShortcut: .defaultPark, restoreShortcut: nil)
+        XCTAssertEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOptShift)), .pass)
+    }
+}
+
 final class PerchLayoutTests: XCTestCase {
     func testStringsHangFromUnderTheWoodToTheirTags() {
         let result = PerchLayout.layout(birds: [1, 2, 1, 1], maxLength: 560)

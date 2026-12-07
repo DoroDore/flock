@@ -132,6 +132,17 @@ Flock/
   (A version where perching left windows in place, as shortcuts, was tried
   and rolled back.)
 
+## Installing and running
+- `scripts/install.sh` builds Release and installs `/Applications/Flock.app`,
+  quitting whichever Flock is running first (that puts parked windows back).
+  The installed copy is the everyday one, and the only one Settings lets
+  open at login (`SMAppService`).
+- Debug builds stay in `build/`. Quit the installed Flock before running one:
+  two copies would both grab ⌥Tab. Both are signed with the same identity,
+  so the Accessibility grant carries over between them.
+- Shortcuts: ⌥Tab switches, ⌃⌥P parks, ⌃⌥⇧P brings back the last parked
+  window. All three can be changed in Settings.
+
 ## Risks
 - Focus rules since macOS 14 can stop a background app from bringing another
   app to the front. Start with public APIs (AXRaise, set kAXMain, then
