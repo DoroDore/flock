@@ -9,8 +9,8 @@ import Foundation
 /// - release Option → switch to the selected window
 /// - Esc → close without switching; Return → switch now
 ///
-/// It also watches for the park shortcut (default ⌃⌥P), a plain one-press
-/// hotkey that parks the frontmost window on the perch.
+/// It also watches for the perch shortcut (default ⌃⌥P), a plain one-press
+/// hotkey that perches the frontmost window (or takes it off).
 struct SwitcherKeyLogic {
     enum Input: Equatable {
         /// `isRepeat`: an autorepeat from holding the key down.
@@ -24,8 +24,8 @@ struct SwitcherKeyLogic {
         case cycle(backward: Bool)
         case commit
         case cancel
-        /// The park shortcut was pressed (never while the switcher is open).
-        case park
+        /// The perch shortcut was pressed (never while the switcher is open).
+        case perch
     }
 
     struct Output: Equatable {
@@ -37,16 +37,16 @@ struct SwitcherKeyLogic {
     }
 
     var shortcut: Shortcut
-    /// nil turns the park hotkey off.
-    var parkShortcut: Shortcut?
+    /// nil turns the perch hotkey off.
+    var perchShortcut: Shortcut?
     private(set) var isActive = false
     /// Keys whose key-down we swallowed. Their key-ups get swallowed too, so
     /// no app sees a key-up without its key-down.
     private var swallowedKeys: Set<UInt16> = []
 
-    init(shortcut: Shortcut, parkShortcut: Shortcut? = nil) {
+    init(shortcut: Shortcut, perchShortcut: Shortcut? = nil) {
         self.shortcut = shortcut
-        self.parkShortcut = parkShortcut
+        self.perchShortcut = perchShortcut
     }
 
     /// Closes the switcher from outside (for example, a mouse click picked a
@@ -92,14 +92,14 @@ struct SwitcherKeyLogic {
             return Output(swallow: true, action: .begin(backward: backward))
         }
 
-        // The park hotkey: exact modifiers, so ⌃⌥⇧P isn't ⌃⌥P.
-        if !isActive, let park = parkShortcut, keyCode == park.keyCode, flags == park.modifiers {
+        // The perch hotkey: exact modifiers, so ⌃⌥⇧P isn't ⌃⌥P.
+        if !isActive, let perch = perchShortcut, keyCode == perch.keyCode, flags == perch.modifiers {
             if isRepeat {
-                // Holding it parks once; eat the repeats of our own press.
+                // Holding it perches once; eat the repeats of our own press.
                 return swallowedKeys.contains(keyCode) ? Output(swallow: true, action: nil) : .pass
             }
             swallowedKeys.insert(keyCode)
-            return Output(swallow: true, action: .park)
+            return Output(swallow: true, action: .perch)
         }
 
         guard isActive else {

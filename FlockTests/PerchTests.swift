@@ -1,92 +1,68 @@
 import XCTest
 
-final class ParkGeometryTests: XCTestCase {
+final class RestoreFrameTests: XCTestCase {
     /// A 1728x1117 laptop display in AX space.
     let laptop = CGRect(x: 0, y: 0, width: 1728, height: 1117)
 
-    func testParksInTheBottomRightCorner() {
-        let origin = ParkGeometry.cornerOrigin(size: CGSize(width: 800, height: 600), display: laptop, otherDisplays: [])
-        XCTAssertEqual(origin, CGPoint(x: 1727, y: 1116))
-        let parked = CGRect(origin: origin, size: CGSize(width: 800, height: 600))
-        XCTAssertLessThan(ParkGeometry.visibleFraction(of: parked, displays: [laptop]), 0.01)
-    }
-
-    func testUsesBottomLeftWhenADisplayIsToTheRight() {
-        // Taller than the laptop, so the bottom-right corner would land on it.
-        let external = CGRect(x: 1728, y: -200, width: 2560, height: 1440)
-        let size = CGSize(width: 800, height: 600)
-        let origin = ParkGeometry.cornerOrigin(size: size, display: laptop, otherDisplays: [external])
-        XCTAssertEqual(origin, CGPoint(x: -799, y: 1116))
-        XCTAssertLessThan(ParkGeometry.visibleFraction(of: CGRect(origin: origin, size: size),
-                                                       displays: [laptop, external]), 0.01)
-    }
-
-    func testKeepsBottomRightWhenTheDisplayToTheRightEndsHigher() {
-        // Even pulled back up by macOS (about 150pt showing), the window
-        // stays below the external's bottom edge: nothing overlaps.
-        let external = CGRect(x: 1728, y: 0, width: 1600, height: 900)
-        let origin = ParkGeometry.cornerOrigin(size: CGSize(width: 800, height: 600), display: laptop,
-                                               otherDisplays: [external])
-        XCTAssertEqual(origin, CGPoint(x: 1727, y: 1116))
-    }
-
-    func testAvoidsADisplayMacOSWouldPullTheWindowOnto() {
-        // The corner itself is below this display, but macOS pulls the window
-        // up to y = 967, inside it. Bottom-left first, bottom-right second.
-        let external = CGRect(x: 1728, y: 0, width: 1920, height: 1080)
-        let size = CGSize(width: 800, height: 600)
-        let origins = ParkGeometry.cornerOrigins(size: size, display: laptop, otherDisplays: [external])
-        XCTAssertEqual(origins, [CGPoint(x: -799, y: 1116), CGPoint(x: 1727, y: 1116)])
-    }
-
-    func testCornerOriginsPreferBottomRightOnATie() {
-        let origins = ParkGeometry.cornerOrigins(size: CGSize(width: 800, height: 600), display: laptop,
-                                                 otherDisplays: [])
-        XCTAssertEqual(origins, [CGPoint(x: 1727, y: 1116), CGPoint(x: -799, y: 1116)])
-    }
-
-    func testDisplayForFrame() {
-        let external = CGRect(x: 1728, y: 0, width: 1920, height: 1080)
-        let onExternal = CGRect(x: 2000, y: 100, width: 600, height: 400)
-        XCTAssertEqual(ParkGeometry.display(for: onExternal, displays: [laptop, external]), external)
-        // Off every display: the nearest one.
-        let lost = CGRect(x: -900, y: 200, width: 300, height: 300)
-        XCTAssertEqual(ParkGeometry.display(for: lost, displays: [laptop, external]), laptop)
-    }
-
-    func testRestoreKeepsAFrameThatStillFits() {
+    func testKeepsAFrameThatsOnScreen() {
         let saved = CGRect(x: 100, y: 100, width: 800, height: 600)
-        XCTAssertEqual(ParkGeometry.restoreFrame(saved: saved, visibleFrames: [laptop]), saved)
+        XCTAssertEqual(RestoreFrame.frame(saved: saved, visibleFrames: [laptop]), saved)
     }
 
-    func testRestoreMovesAFrameWhoseDisplayIsGone() {
-        // Was on an external display that has since been unplugged.
-        let saved = CGRect(x: 2000, y: 100, width: 2400, height: 600)
-        let frame = ParkGeometry.restoreFrame(saved: saved, visibleFrames: [laptop])
+    func testBringsBackAFrameFromAMissingDisplay() {
+        let saved = CGRect(x: 2000, y: 100, width: 800, height: 600)
+        let frame = RestoreFrame.frame(saved: saved, visibleFrames: [laptop])
+        XCTAssertTrue(laptop.contains(frame))
+        XCTAssertEqual(frame.size, saved.size)
+    }
+
+    func testShrinksAFrameTooBigForTheDisplay() {
+        let saved = CGRect(x: 3000, y: 0, width: 2560, height: 600)
+        let frame = RestoreFrame.frame(saved: saved, visibleFrames: [laptop])
         XCTAssertTrue(laptop.contains(frame))
         XCTAssertEqual(frame.width, laptop.width)
         XCTAssertEqual(frame.height, 600)
+    }
+
+    func testVisibleFraction() {
+        let half = CGRect(x: laptop.maxX - 400, y: 0, width: 800, height: 600)
+        XCTAssertEqual(RestoreFrame.visibleFraction(of: half, displays: [laptop]), 0.5, accuracy: 0.001)
+        XCTAssertEqual(RestoreFrame.visibleFraction(of: .zero, displays: [laptop]), 0)
     }
 }
 
 @MainActor
 final class PerchStoreTests: XCTestCase {
-    private func parked(_ id: CGWindowID) -> ParkedWindow {
-        ParkedWindow(windowID: id, pid: 42, bundleID: "com.example", appName: "Example",
-                     title: "Window \(id)", frame: CGRect(x: 0, y: 0, width: 100, height: 100), method: .corner)
+    private func perched(_ id: CGWindowID) -> PerchedWindow {
+        PerchedWindow(windowID: id, pid: 42, bundleID: "com.example", appName: "Example", title: "Window \(id)")
     }
 
     private var tempURL: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("perch-\(UUID().uuidString).json")
     }
 
+    func testAddsAndRemoves() {
+        let store = PerchStore(fileURL: nil)
+        let first = PerchItem(windows: [perched(1)], focusID: 1)
+        store.add(first)
+        store.add(PerchItem(windows: [perched(2), perched(3)], focusID: 3))
+        XCTAssertTrue(store.isPerched(3))
+        XCTAssertEqual(store.item(containing: 2)?.focusID, 3)
+        XCTAssertFalse(store.isPerched(4))
+        store.remove(first.id)
+        XCTAssertEqual(store.items.map(\.windowIDs), [[2, 3]])
+        store.removeAll()
+        XCTAssertTrue(store.isEmpty)
+    }
+
     func testForgettingOneWindowOfAPairLeavesASingle() {
         let store = PerchStore(fileURL: nil)
-        store.add(PerchItem(windows: [parked(1), parked(2)], focusID: 2))
+        store.add(PerchItem(windows: [perched(1), perched(2)], focusID: 2))
         store.forget(windowID: 2)
         XCTAssertEqual(store.items.count, 1)
         XCTAssertEqual(store.items[0].windowIDs, [1])
         XCTAssertEqual(store.items[0].focusID, 1)
+        XCTAssertFalse(store.items[0].isPair)
         store.forget(windowID: 1)
         XCTAssertTrue(store.isEmpty)
     }
@@ -95,7 +71,7 @@ final class PerchStoreTests: XCTestCase {
         let url = tempURL
         defer { try? FileManager.default.removeItem(at: url) }
         let store = PerchStore(fileURL: url, bootTime: 100)
-        store.add(PerchItem(windows: [parked(7)], focusID: 7))
+        store.add(PerchItem(windows: [perched(7)], focusID: 7))
         let reloaded = PerchStore(fileURL: url, bootTime: 100)
         XCTAssertEqual(reloaded.items, store.items)
     }
@@ -103,106 +79,52 @@ final class PerchStoreTests: XCTestCase {
     func testDropsItemsFromAnEarlierBoot() {
         let url = tempURL
         defer { try? FileManager.default.removeItem(at: url) }
-        PerchStore(fileURL: url, bootTime: 100).add(PerchItem(windows: [parked(7)], focusID: 7))
+        PerchStore(fileURL: url, bootTime: 100).add(PerchItem(windows: [perched(7)], focusID: 7))
         XCTAssertTrue(PerchStore(fileURL: url, bootTime: 200).isEmpty)
-    }
-
-    func testEarlierBootItemsBecomeRescues() {
-        let url = tempURL
-        defer { try? FileManager.default.removeItem(at: url) }
-        var minimized = parked(8)
-        minimized.method = .minimize
-        PerchStore(fileURL: url, bootTime: 100).add(PerchItem(windows: [parked(7), minimized], focusID: 7))
-        let store = PerchStore(fileURL: url, bootTime: 200)
-        // Only the corner-parked one: a minimized window reopens in the Dock.
-        XCTAssertEqual(store.rescues.count, 1)
-        XCTAssertEqual(store.rescues.first?.title, "Window 7")
-        XCTAssertTrue(store.hasRescues(for: "com.example"))
-    }
-
-    func testRescuesExpire() {
-        let url = tempURL
-        defer { try? FileManager.default.removeItem(at: url) }
-        let then = Date(timeIntervalSince1970: 1_000_000)
-        PerchStore(fileURL: url, bootTime: 100).addRescue(for: parked(1), parkedSize: CGSize(width: 100, height: 100),
-                                                          now: then)
-        XCTAssertEqual(PerchStore(fileURL: url, bootTime: 100, now: then.addingTimeInterval(3600)).rescues.count, 1)
-        XCTAssertTrue(PerchStore(fileURL: url, bootTime: 100,
-                                 now: then.addingTimeInterval(PerchStore.rescueLifetime + 1)).rescues.isEmpty)
-    }
-
-    func testTakeRescueMatchesSizeAndPrefersTitle() {
-        let store = PerchStore(fileURL: nil)
-        let size = CGSize(width: 100, height: 100)
-        store.addRescue(for: parked(1), parkedSize: size)
-        store.addRescue(for: parked(2), parkedSize: size)
-        XCTAssertNil(store.takeRescue(bundleID: "com.example", size: CGSize(width: 300, height: 100), title: "Window 2"))
-        XCTAssertNil(store.takeRescue(bundleID: "com.other", size: size, title: "Window 2"))
-        XCTAssertEqual(store.takeRescue(bundleID: "com.example", size: CGSize(width: 101, height: 99),
-                                        title: "Window 2")?.title, "Window 2")
-        XCTAssertEqual(store.takeRescue(bundleID: "com.example", size: size, title: "Other")?.title, "Window 1")
-        XCTAssertFalse(store.hasRescues(for: "com.example"))
-    }
-
-    func testReplaceKeepsThePlace() {
-        let store = PerchStore(fileURL: nil)
-        let first = PerchItem(windows: [parked(1)], focusID: 1)
-        store.add(first)
-        store.add(PerchItem(windows: [parked(2)], focusID: 2))
-        store.replace(PerchItem(id: first.id, windows: [parked(1), parked(3)], focusID: 3))
-        XCTAssertEqual(store.items.map(\.windowIDs), [[1, 3], [2]])
-        XCTAssertEqual(store.items[0].focusID, 3)
-    }
-
-    func testUpdateMethod() {
-        let store = PerchStore(fileURL: nil)
-        store.add(PerchItem(windows: [parked(1), parked(2)], focusID: 1))
-        store.updateMethod(.minimize, windowID: 2)
-        XCTAssertEqual(store.items[0].windows.map(\.method), [.corner, .minimize])
     }
 
     func testUpdatesTitles() {
         let store = PerchStore(fileURL: nil)
-        store.add(PerchItem(windows: [parked(3)], focusID: 3))
+        store.add(PerchItem(windows: [perched(3)], focusID: 3))
         store.updateTitle("Renamed", windowID: 3)
         XCTAssertEqual(store.items[0].windows[0].title, "Renamed")
     }
 }
 
-final class ParkKeyTests: XCTestCase {
+final class PerchKeyTests: XCTestCase {
     private let ctrlOpt = Shortcut.control | Shortcut.option
 
     private func logic() -> SwitcherKeyLogic {
-        SwitcherKeyLogic(shortcut: .defaultSwitcher, parkShortcut: .defaultPark)
+        SwitcherKeyLogic(shortcut: .defaultSwitcher, perchShortcut: .defaultPerch)
     }
 
-    func testParkShortcutFiresOnceAndIsSwallowed() {
+    func testPerchShortcutFiresOnceAndIsSwallowed() {
         var keys = logic()
         let down = keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOpt))
-        XCTAssertEqual(down, SwitcherKeyLogic.Output(swallow: true, action: .park))
-        // Holding it down doesn't park again, and the repeats don't type.
+        XCTAssertEqual(down, SwitcherKeyLogic.Output(swallow: true, action: .perch))
+        // Holding it down doesn't perch again, and the repeats don't type.
         let repeated = keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOpt, isRepeat: true))
         XCTAssertEqual(repeated, SwitcherKeyLogic.Output(swallow: true, action: nil))
         let up = keys.handle(.keyUp(keyCode: Shortcut.pKeyCode, flags: ctrlOpt))
         XCTAssertTrue(up.swallow)
     }
 
-    func testOtherModifiersDontPark() {
+    func testOtherModifiersDontPerch() {
         var keys = logic()
         XCTAssertEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOpt | Shortcut.shift)), .pass)
         XCTAssertEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: Shortcut.option)), .pass)
         XCTAssertEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: 0)), .pass)
     }
 
-    func testNoParkWhileSwitching() {
+    func testNoPerchWhileSwitching() {
         var keys = logic()
         _ = keys.handle(.keyDown(keyCode: Shortcut.tabKeyCode, flags: Shortcut.option))
         let output = keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOpt))
-        XCTAssertNotEqual(output.action, .park)
+        XCTAssertNotEqual(output.action, .perch)
     }
 
-    func testParkCanBeTurnedOff() {
-        var keys = SwitcherKeyLogic(shortcut: .defaultSwitcher, parkShortcut: nil)
+    func testPerchCanBeTurnedOff() {
+        var keys = SwitcherKeyLogic(shortcut: .defaultSwitcher, perchShortcut: nil)
         XCTAssertEqual(keys.handle(.keyDown(keyCode: Shortcut.pKeyCode, flags: ctrlOpt)), .pass)
     }
 }
@@ -262,12 +184,12 @@ final class PerchLayoutTests: XCTestCase {
     }
 }
 
-final class ParkKeyClashTests: XCTestCase {
-    func testParkShortcutSameAsSwitcherNeverParks() {
-        var keys = SwitcherKeyLogic(shortcut: .defaultSwitcher, parkShortcut: .defaultSwitcher)
+final class PerchKeyClashTests: XCTestCase {
+    func testPerchShortcutSameAsSwitcherNeverPerches() {
+        var keys = SwitcherKeyLogic(shortcut: .defaultSwitcher, perchShortcut: .defaultSwitcher)
         let action = keys.handle(.keyDown(keyCode: Shortcut.defaultSwitcher.keyCode,
                                           flags: Shortcut.defaultSwitcher.holdMask)).action
-        XCTAssertNotEqual(action, .park)
+        XCTAssertNotEqual(action, .perch)
     }
 }
 

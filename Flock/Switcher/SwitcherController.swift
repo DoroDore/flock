@@ -28,11 +28,6 @@ struct SwitcherItem: Identifiable {
     let entry: SwitcherEntry
     /// One member, or two for a pair (left first, as on screen).
     let members: [Member]
-    /// Set for a parked item: choosing it brings it back from the perch.
-    var perchID: PerchItem.ID? = nil
-
-    var isPerched: Bool { perchID != nil }
-
     /// Each window has at most one card, so the focused window's ID is unique.
     var id: CGWindowID { entry.focusID }
     var isPair: Bool { members.count == 2 }
@@ -58,11 +53,10 @@ final class SwitcherController {
     private static let showDelay: TimeInterval = 0.12
 
     let hotkey: HotkeyTap
-    /// The park shortcut was pressed.
-    var onPark: (() -> Void)?
+    /// The perch shortcut was pressed.
+    var onPerch: (() -> Void)?
     private let tracker: WindowTracker
     private let identity: WindowIdentity
-    private let parker: Parker
     private let model = SwitcherModel()
     private lazy var panel = SwitcherPanel(model: model) { [weak self] index, windowID in
         self?.clicked(index, windowID: windowID)
@@ -73,12 +67,10 @@ final class SwitcherController {
     private var clickMonitor: Any?
     private var localClickMonitor: Any?
 
-    init(tracker: WindowTracker, identity: WindowIdentity, parker: Parker,
-         shortcut: Shortcut, parkShortcut: Shortcut) {
+    init(tracker: WindowTracker, identity: WindowIdentity, shortcut: Shortcut, perchShortcut: Shortcut) {
         self.tracker = tracker
         self.identity = identity
-        self.parker = parker
-        hotkey = HotkeyTap(shortcut: shortcut, parkShortcut: parkShortcut)
+        hotkey = HotkeyTap(shortcut: shortcut, perchShortcut: perchShortcut)
         hotkey.onAction = { [weak self] action in self?.handle(action) }
     }
 
@@ -97,7 +89,7 @@ final class SwitcherController {
         case let .cycle(backward): cycle(backward: backward)
         case .commit: commit()
         case .cancel: close()
-        case .park: onPark?()
+        case .perch: onPerch?()
         }
     }
 
@@ -106,21 +98,17 @@ final class SwitcherController {
         // notification was missed.
         let frontmostKnown = tracker.refreshFrontmost()
 
-        // Live windows first, then the perch (newest first). Parked windows
-        // only show in the perch section.
-        let parked = Set(parker.store.items.flatMap(\.windowIDs))
-        let live = tracker.orderedWindows.map(\.id).filter { !parked.contains($0) }
-        let entries = SwitcherEntry.build(mruOrder: live, pairs: tracker.pairs)
-        let items = entries.compactMap(makeItem) + parker.store.items.reversed().compactMap(makePerchedItem)
+        let entries = SwitcherEntry.build(mruOrder: tracker.orderedWindows.map(\.id), pairs: tracker.pairs)
+        let items = entries.compactMap(makeItem)
         guard !items.isEmpty else {
             hotkey.resetState()
             return
         }
-        // The first card is the window you're in, unless that window isn't
-        // on a live card (it's parked, or wasn't tracked).
+        // The first card is the window you're in, unless that window wasn't
+        // tracked.
         let frontID = tracker.orderedWindows.first?.id
         let currentIsFirst = frontmostKnown && items.first.map {
-            !$0.isPerched && frontID.map($0.entry.windowIDs.contains) == true
+            frontID.map($0.entry.windowIDs.contains) == true
         } == true
         let selection = SwitcherSelection(count: items.count, backward: backward,
                                           currentIsFirst: currentIsFirst)
@@ -152,13 +140,6 @@ final class SwitcherController {
         let item = model.items[selection.index]
         close()
         WindowActivator.cancelPending()
-
-        if let perchID = item.perchID {
-            guard let parkedItem = parker.store.items.first(where: { $0.id == perchID }) else { return }
-            let focus = focusOverride.flatMap { item.entry.windowIDs.contains($0) ? $0 : nil }
-            parker.restore(parkedItem, focus: focus)
-            return
-        }
 
         switch item.entry {
         case let .single(id):
@@ -231,22 +212,6 @@ final class SwitcherController {
         let members = entry.windowIDs.compactMap { tracker.windows[$0] }.map(makeMember)
         guard members.count == entry.windowIDs.count else { return nil }
         return SwitcherItem(entry: entry, members: members)
-    }
-
-    /// A perched item as a card. Its windows may not all be tracked yet
-    /// (left over from the last run); only the ones that are show.
-    private func makePerchedItem(_ item: PerchItem) -> SwitcherItem? {
-        let windows = item.windowIDs.compactMap { tracker.windows[$0] }
-        guard !windows.isEmpty else { return nil }
-        let entry: SwitcherEntry
-        if windows.count == 2 {
-            let target = windows.contains { $0.id == item.focusID } ? item.focusID : windows[0].id
-            let partner = windows.first { $0.id != target }!.id
-            entry = .pair(target: target, partner: partner, left: windows[0].id, right: windows[1].id)
-        } else {
-            entry = .single(windows[0].id)
-        }
-        return SwitcherItem(entry: entry, members: windows.map(member), perchID: item.id)
     }
 
     private func makeMember(_ window: TrackedWindow) -> SwitcherItem.Member {

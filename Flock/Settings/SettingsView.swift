@@ -1,19 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// Settings: the switcher and park shortcuts, and how parked windows hide.
+/// Settings: the switcher and perch shortcuts.
 struct SettingsView: View {
     @State var shortcut: Shortcut
-    @State var parkShortcut: Shortcut
+    @State var perchShortcut: Shortcut
     let onChange: (Shortcut) -> Void
-    let onParkChange: (Shortcut) -> Void
+    let onPerchChange: (Shortcut) -> Void
     let onRecordingChange: (Bool) -> Void
-    @AppStorage(Parker.keepOutOfMissionControlKey) private var keepOutOfMissionControl = true
 
-    /// The switcher is checked first, so an identical park shortcut would never fire.
+    /// The switcher is checked first, so an identical perch shortcut would never fire.
     private var clashes: Bool {
-        var logic = SwitcherKeyLogic(shortcut: shortcut, parkShortcut: parkShortcut)
-        return logic.handle(.keyDown(keyCode: parkShortcut.keyCode, flags: parkShortcut.holdMask)).action != .park
+        var logic = SwitcherKeyLogic(shortcut: shortcut, perchShortcut: perchShortcut)
+        return logic.handle(.keyDown(keyCode: perchShortcut.keyCode, flags: perchShortcut.holdMask)).action != .perch
     }
 
     var body: some View {
@@ -36,34 +35,25 @@ struct SettingsView: View {
             Divider().padding(.vertical, 4)
 
             HStack {
-                Text("Park window")
+                Text("Perch window")
                 Spacer()
-                ShortcutRecorder(shortcut: $parkShortcut, onRecordingChange: onRecordingChange)
+                ShortcutRecorder(shortcut: $perchShortcut, onRecordingChange: onRecordingChange)
                     .frame(width: 160, height: 24)
-                Button("Reset") { parkShortcut = .defaultPark }
-                    .disabled(parkShortcut == .defaultPark)
+                Button("Reset") { perchShortcut = .defaultPerch }
+                    .disabled(perchShortcut == .defaultPerch)
             }
             Text(clashes
-                 ? "This is the same as the switcher shortcut, so it won't park anything. Pick another."
-                 : "Moves the window you're in (with its partner, if it's tiled) to the perch at the top right. Click its crane to bring it back.")
+                 ? "This is the same as the switcher shortcut, so it won't perch anything. Pick another."
+                 : "Adds the window you're in (with its partner, if it's tiled) to the perch at the top right, or takes it off. The window stays where it is; click its crane to bring it forward.")
                 .font(.caption)
                 .foregroundStyle(clashes ? Color.red : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Divider().padding(.vertical, 4)
-
-            Toggle("Keep parked windows out of Mission Control", isOn: $keepOutOfMissionControl)
-            Text(keepOutOfMissionControl
-                 ? "A parked window whose app has other windows open is minimized, so Mission Control doesn't make room for it. It comes back out of the Dock."
-                 : "A parked window whose app has other windows open is tucked into a corner. It flies back from its crane, but Mission Control makes room for it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 460)
         .onChange(of: shortcut) { _, newValue in onChange(newValue) }
-        .onChange(of: parkShortcut) { _, newValue in onParkChange(newValue) }
+        .onChange(of: perchShortcut) { _, newValue in onPerchChange(newValue) }
     }
 }
 
@@ -81,14 +71,14 @@ final class SettingsWindowController {
         if window == nil {
             let view = SettingsView(
                 shortcut: hotkey.shortcut,
-                parkShortcut: hotkey.parkShortcut ?? .defaultPark,
+                perchShortcut: hotkey.perchShortcut ?? .defaultPerch,
                 onChange: { [weak self] shortcut in
                     self?.hotkey.shortcut = shortcut
                     shortcut.saveAsSwitcher()
                 },
-                onParkChange: { [weak self] shortcut in
-                    self?.hotkey.parkShortcut = shortcut
-                    shortcut.saveAsPark()
+                onPerchChange: { [weak self] shortcut in
+                    self?.hotkey.perchShortcut = shortcut
+                    shortcut.saveAsPerch()
                 },
                 onRecordingChange: { [weak self] recording in
                     self?.hotkey.isSuspended = recording
