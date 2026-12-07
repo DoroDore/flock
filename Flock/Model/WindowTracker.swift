@@ -199,9 +199,13 @@ final class WindowTracker {
     }
 
     /// Only real document-style windows: skips sheets, popovers, palettes,
-    /// tooltips and other auxiliary windows.
+    /// tooltips and other auxiliary windows. A minimized window reports
+    /// itself as a dialog, so one already minimized when Flock starts (say,
+    /// parked before a crash) would otherwise be missed.
     private static func isSwitchable(_ element: AXElement) -> Bool {
-        element.role == kAXWindowRole && element.subrole == kAXStandardWindowSubrole
+        guard element.role == kAXWindowRole else { return false }
+        let subrole = element.subrole
+        return subrole == kAXStandardWindowSubrole || (subrole == kAXDialogSubrole && element.isMinimized)
     }
 
     private func addWindow(_ element: AXElement, app: NSRunningApplication) {

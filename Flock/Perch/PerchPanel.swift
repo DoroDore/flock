@@ -42,6 +42,11 @@ final class PerchPanelController {
     /// one comes back, the Dock's own animation brings it, so its crane
     /// folds away with no paper flying out.
     private var minimizedItems: Set<PerchItem.ID> = []
+    /// Items whose minimized windows were started out of the Dock because
+    /// the pointer is on their crane (`Parker.startBringingOut`).
+    private var headStarted: Set<PerchItem.ID> = []
+    /// Items clicked, waiting for their windows to be out of the Dock.
+    private var waitingToRestore: Set<PerchItem.ID> = []
 
     // Timings, in seconds. Parking: the window turns into a sheet of paper
     // that flies to the branch as the branch grows to make room, and the
@@ -99,7 +104,10 @@ final class PerchPanelController {
             guard let self else { return }
             restore(store.items.map(\.id), focus: nil)
         }
-        model.onHover = { [weak self] _ in self?.updateLabel() }
+        model.onHover = { [weak self] _ in
+            self?.updateLabel()
+            self?.settleHeadStarts()
+        }
         model.onOverflow = { [weak self] in self?.showOverflowMenu() }
     }
 
@@ -253,6 +261,7 @@ final class PerchPanelController {
         }
         panel.orderFrontRegardless()
         if !arriving.isEmpty { flyIn(arriving) }
+        settleHeadStarts()
         // The tiles moved, or the hovered window's title changed.
         updateLabel()
     }
@@ -331,18 +340,24 @@ final class PerchPanelController {
     /// where its window goes, and the window comes back under the sheet as
     /// it lands, then the sheet fades away.
     ///
-    /// Except a minimized window: unminimizing always plays the Dock's
-    /// animation, so that's how it comes back, as its crane folds away,
-    /// with no paper on top. (A tiled pair with one comes back together.)
+    /// A window Flock minimized comes out of the Dock into a corner first,
+    /// mostly out of sight (`Parker.unminimizeIntoCorner`), so it can come
+    /// back the same way. One that was minimized already, or wouldn't go
+    /// into a corner, comes straight back out of the Dock as its crane
+    /// folds away, with no paper on top. (A tiled pair with one comes back
+    /// together.)
     private func restore(_ ids: [PerchItem.ID], focus: CGWindowID?) {
         label.hide()
         var items = ids.compactMap { id in store.items.first { $0.id == id } }
-            .filter { !model.foldingAway.contains($0.id) }
+            .filter { !model.foldingAway.contains($0.id) && !waitingToRestore.contains($0.id) }
         guard !items.isEmpty else { return }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             for item in items { parker.restore(item, focus: focus) }
             return
         }
+        for item in items { parker.unminimizeIntoCorner(item) }
+        items = items.compactMap { item in store.items.first { $0.id == item.id } }
+        headStarted.subtract(items.map(\.id))
         // (Their cranes fold away as they leave the store: see reload.)
         let fromDock = items.filter { $0.windows.contains { $0.method != .corner } }
         if !fromDock.isEmpty {
@@ -350,6 +365,21 @@ final class PerchPanelController {
             items.removeAll { item in fromDock.contains { $0.id == item.id } }
             guard !items.isEmpty else { return }
         }
+        // Windows still on their way out of the Dock (it takes macOS most
+        // of a second) have to get to their corners before they can fly.
+        let ids = items.map(\.id)
+        waitingToRestore.formUnion(ids)
+        parker.whenOutOfDock(items) { [weak self] in
+            guard let self else { return }
+            waitingToRestore.subtract(ids)
+            flyBack(ids, focus: focus)
+        }
+    }
+
+    /// The paper flight back, for windows in their corners.
+    private func flyBack(_ ids: [PerchItem.ID], focus: CGWindowID?) {
+        let items = ids.compactMap { id in store.items.first { $0.id == id } }
+        guard !items.isEmpty else { return }
 
         let visible = ScreenGeometry.visibleFramesInAXSpace()
         var list: [PaperFlightController.Flight] = []
@@ -386,6 +416,30 @@ final class PerchPanelController {
             // folds back up.
             let still = Set(store.items.map(\.id))
             for item in items where still.contains(item.id) { model.foldingAway.remove(item.id) }
+        }
+    }
+
+    /// How long the pointer can be off a crane before a head start is
+    /// called off, so passing over a neighbour on the way doesn't.
+    private static let headStartGrace = 0.6
+
+    /// Gives the hovered crane's minimized windows a head start out of the
+    /// Dock, and calls off the others' once the pointer's been away a bit.
+    private func settleHeadStarts() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        if let id = model.hovered, !headStarted.contains(id), !waitingToRestore.contains(id),
+           !model.foldingAway.contains(id), let item = store.items.first(where: { $0.id == id }),
+           item.windows.contains(where: { $0.method == .tucked }) {
+            headStarted.insert(id)
+            parker.startBringingOut(item)
+        }
+        for id in headStarted where id != model.hovered {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.headStartGrace) { [weak self] in
+                guard let self, headStarted.contains(id), model.hovered != id,
+                      !waitingToRestore.contains(id), !model.foldingAway.contains(id) else { return }
+                headStarted.remove(id)
+                if let item = store.items.first(where: { $0.id == id }) { parker.cancelHeadStart(item) }
+            }
         }
     }
 
